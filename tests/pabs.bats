@@ -1705,3 +1705,15 @@ _handler_child() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"'abc123' ready"* ]]
 }
+
+@test "minecraft _find_archives: returns paths with spaces whole" {
+    mkdir -p "$BATS_TEST_TMPDIR/my world"
+    echo x > "$BATS_TEST_TMPDIR/my world/backup one.tar.zst"
+
+    strict_run "$(_handler_child minecraft)
+        MC_MIN_AGE_MINUTES=0
+        _find_archives '$BATS_TEST_TMPDIR/my world' 4"
+
+    [ "$status" -eq 0 ]
+    [ "$output" = "$BATS_TEST_TMPDIR/my world/backup one.tar.zst" ]
+}

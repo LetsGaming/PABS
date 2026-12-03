@@ -85,7 +85,7 @@ _find_archives() {
         \( -name '*.tar.zst' -o -name '*.tar.gz' \) \
         "${age_args[@]}" \
         -printf '%T@ %p\n' 2>/dev/null \
-        | sort -n | tail -n "$keep" | awk '{print $2}'
+        | sort -n | tail -n "$keep" | cut -d' ' -f2-
 }
 
 # -----------------------------------------------------------------------------
