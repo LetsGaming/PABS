@@ -386,9 +386,10 @@ cat /root/.ssh/id_ed25519_pabs_agent.pub | ssh root@<vm-ip> \
 
 `install-agent.sh` registers each VM's SSH host key in `/root/.ssh/pabs_known_hosts` automatically. This file is used by `VM_AGENT_SSH_OPTS` with `StrictHostKeyChecking=yes`, protecting against MITM attacks on the backup channel.
 
-If a VM's host key changes (e.g. after an OS reinstall), re-run `install-agent.sh` to update the registered key:
+A changed host key is refused. If it changed for a known reason (e.g. an OS reinstall), remove the old key, then re-run `install-agent.sh`. For a port other than 22, use `[<vm-ip>]:<port>` in the first command.
 
 ```bash
+ssh-keygen -R <vm-ip> -f /root/.ssh/pabs_known_hosts
 ./install-agent.sh root@<vm-ip>
 ```
 

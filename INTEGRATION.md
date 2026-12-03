@@ -72,8 +72,9 @@ See [docs/vm-agents.md](docs/vm-agents.md) for the full per-type reference.
 
 `install-agent.sh` registers each VM's host key in `/root/.ssh/pabs_known_hosts` automatically, enabling `StrictHostKeyChecking=yes` during cron runs.
 
-If a VM's host key changes (e.g. after an OS reinstall), re-run `install-agent.sh`:
+A changed host key is refused. If it changed for a known reason (e.g. an OS reinstall), remove the old key, then re-run `install-agent.sh`. For a port other than 22, use `[<vm-ip>]:<port>` in the first command.
 
 ```bash
+ssh-keygen -R <vm-ip> -f /root/.ssh/pabs_known_hosts
 ./install-agent.sh root@<vm-ip>
 ```

@@ -161,6 +161,12 @@ rrun() {
     exit 1
 }
 
+# ssh (accept-new) stores the key of a new host here on the first connection.
+# A key already pinned is never replaced.
+mkdir -p "$(dirname "$PABS_KNOWN_HOSTS")"
+touch "$PABS_KNOWN_HOSTS"
+chmod 600 "$PABS_KNOWN_HOSTS"
+
 log "Target:       $TARGET"
 log "Remote dir:   $REMOTE_DIR"
 
@@ -320,23 +326,6 @@ REMOTE
 
     log "✓ Config overrides applied"
 fi
-
-# ---------------------------------------------------------------------------
-# Register SSH host key
-# ---------------------------------------------------------------------------
-
-log "Registering host key in $PABS_KNOWN_HOSTS ..."
-
-mkdir -p "$(dirname "$PABS_KNOWN_HOSTS")"
-
-touch "$PABS_KNOWN_HOSTS"
-chmod 600 "$PABS_KNOWN_HOSTS"
-
-ssh-keygen -R "$HOST_PART" -f "$PABS_KNOWN_HOSTS" 2>/dev/null || true
-
-ssh-keyscan -H ${SSH_PORT:+-p "$SSH_PORT"} "$HOST_PART" >> "$PABS_KNOWN_HOSTS" 2>/dev/null \
-    && log "✓ Host key registered for $HOST_PART" \
-    || log "⚠ ssh-keyscan failed"
 
 # ---------------------------------------------------------------------------
 # Detect VM type

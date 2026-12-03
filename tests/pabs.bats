@@ -1476,3 +1476,15 @@ _wizard_add_vm() {
     [ "$status" -eq 0 ]
     [ "$(config_value "$APP/config.sh" VM_SSH_PORT_ha_os)" = "22222" ]
 }
+
+@test "install-agent: keeps the host key that ssh pinned" {
+    make_guest
+    mkdir -p "$(dirname "$PABS_KNOWN_HOSTS")"
+    echo "192.0.2.1 ssh-ed25519 AAAApinned" > "$PABS_KNOWN_HOSTS"
+
+    install_agent
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$PABS_KNOWN_HOSTS")" = "192.0.2.1 ssh-ed25519 AAAApinned" ]
+    ! grep -qE '^ssh-(keygen|keyscan)' "$CALLS"
+}
