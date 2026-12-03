@@ -103,7 +103,8 @@ remove_stale_leftovers() {
     local dir
     for dir in ${PABS_LEFTOVER_DIRS:-/tmp /var/tmp} "$@"; do
         [[ -d "$dir" ]] || continue
-        find "$dir/" -maxdepth 1 \( -name 'pabs-bundle-*' -o -name 'pabs-agent-??????' \)             -mmin +1440 -exec rm -rf {} \; 2>/dev/null || true
+        find "$dir/" -maxdepth 1 \( -name 'pabs-bundle-*' -o -name 'pabs-agent-??????' \) \
+            -mmin +1440 -exec rm -rf {} \; 2>/dev/null || true
     done
 }
 
