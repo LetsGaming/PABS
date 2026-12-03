@@ -1366,6 +1366,22 @@ _source_offsite() {
     ! grep -q -- '--delete' "$CALLS"
 }
 
+@test "update-agents: a dry run does not call rsync for a guest without it" {
+    make_guest
+    cp -r "$PABS_DIR/src/vm-agent/." "$GUEST/"
+    printf '
+VM_AGENTS=("vm1 192.0.2.1 root %s/agent.sh")
+' "$GUEST" >> "$APP/config.sh"
+    ssh() { [[ "${*: -1}" != "command -v rsync"* ]]; }
+    export -f ssh
+
+    run bash "$APP/update-agents.sh" --dry-run
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"would copy"*"with scp"* ]]
+    ! grep -q '^rsync ' "$CALLS" 2>/dev/null
+}
+
 # ---------------------------------------------------------------------------
 # Writing config.sh and agent configs
 # ---------------------------------------------------------------------------

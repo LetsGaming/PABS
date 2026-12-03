@@ -156,8 +156,19 @@ _update_agent() {
         return
     fi
 
-    # Dry-run: just show what rsync would transfer
+    # Check if remote has rsync; fall back to scp if not
+    local remote_has_rsync=false
+    if ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" "command -v rsync >/dev/null 2>&1"; then
+        remote_has_rsync=true
+    fi
+
+    # Dry-run: just show what would transfer
     if $DRY_RUN; then
+        if ! $remote_has_rsync; then
+            log "[$label]   (dry-run) no rsync on remote, would copy $AGENT_SOURCE/ to $vm_host:$remote_dir/ with scp"
+            : $(( ok++ )) || true
+            return
+        fi
         log "[$label]   (dry-run) rsync --dry-run from $AGENT_SOURCE/ to $vm_host:$remote_dir/"
         rsync --dry-run -av --exclude=/config \
             -e "ssh ${ssh_opts[*]@Q}" \
@@ -166,12 +177,6 @@ _update_agent() {
             2>&1 | sed "s/^/[$label]   /"
         : $(( ok++ )) || true
         return
-    fi
-
-    # Check if remote has rsync; fall back to scp if not
-    local remote_has_rsync=false
-    if ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" "command -v rsync >/dev/null 2>&1"; then
-        remote_has_rsync=true
     fi
 
     local copy_rc=0
