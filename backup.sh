@@ -27,7 +27,7 @@
 #
 # Usage:
 #   ./backup.sh               — normal backup run
-#   ./backup.sh --dry-run     — preflight checks + section log only, no writes
+#   ./backup.sh --dry-run     — preflight, section log and agent SSH check, no writes
 #   (schedule with cron: 0 3 * * 0 /path/to/pabs/backup.sh)
 # =============================================================================
 
@@ -56,7 +56,8 @@ for arg in "$@"; do
         --help|-h)
             echo "Usage: $0 [--dry-run] [--verify[=BACKUP_DIR]]"
             echo "  --dry-run  Run preflight checks and log what would be backed up."
-            echo "             Writes nothing and sends no alerts."
+            echo "             Writes nothing and sends no alerts. Checks that each"
+            echo "             VM agent host answers over SSH (exit 1 if one does not)."
             echo "  --verify   Verify the MANIFEST.sha256 of the latest backup on USB"
             echo "             (or of =BACKUP_DIR if given) without running a backup."
             echo "             Exit: 0 = all checksums OK, 1 = failure/corruption."
@@ -203,13 +204,14 @@ maybe_run "section_custom_scripts"    section_custom_scripts
 maybe_run "section_vm_agents"         section_vm_agents
 
 if [[ "$DRY_RUN" == "true" ]]; then
+    check_agent_reachability
     log "========================================"
     log "DRY-RUN complete — no data written."
     log "Warnings : $WARNINGS"
     log "Errors   : $ERRORS"
     log "========================================"
     trap - ERR EXIT
-    exit 0
+    exit $(( ERRORS > 0 ? 1 : 0 ))
 fi
 
 if [[ $ERRORS -gt 0 ]]; then

@@ -268,6 +268,22 @@ section_custom_scripts() {
     fi
 }
 
+# --dry-run only: each agent host has to answer. Nothing runs there, and the
+# leading options keep ssh from adding to known_hosts.
+check_agent_reachability() {
+    local entry label vm_host ssh_user
+    for entry in ${VM_AGENTS[@]+"${VM_AGENTS[@]}"}; do
+        read -r label vm_host ssh_user _ <<< "$entry"
+        vm_ssh_opts "$label"
+        if ssh -o StrictHostKeyChecking=yes -o UpdateHostKeys=no "${VM_SSH_OPTS[@]}" \
+                "$ssh_user@$vm_host" exit </dev/null 2>/dev/null; then
+            log "  ✓  [$label] reachable"
+        else
+            log_err "  [$label] Cannot connect to $vm_host"
+        fi
+    done
+}
+
 # -----------------------------------------------------------------------------
 # SECTION 8: VM / LXC agent backups
 # -----------------------------------------------------------------------------

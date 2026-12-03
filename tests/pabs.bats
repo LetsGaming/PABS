@@ -1260,3 +1260,24 @@ _source_offsite() {
     grep -q -- '-o Port=2222 -o BatchMode=yes' "$CALLS"
     ! grep -qE -- '(^| )-p ' "$CALLS"
 }
+
+@test "backup.sh: --dry-run checks that each agent answers over SSH, without running it" {
+    make_sandbox
+    sandbox_config 'VM_AGENTS=("vm1 192.0.2.1 root /a.sh" "vm2 192.0.2.2 root /a.sh")'
+    export CALLS="$BATS_TEST_TMPDIR/ssh-calls"
+    ssh() {
+        echo "$*" >> "$CALLS"
+        [[ "$*" != *192.0.2.2* ]]
+    }
+    export -f ssh
+
+    run_backup --dry-run
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"[vm1] reachable"* ]]
+    [[ "$output" == *"[vm2] Cannot connect"* ]]
+    [ "$(grep -c ' exit$' "$CALLS")" -eq 2 ]
+    [ "$(wc -l < "$CALLS")" -eq 2 ]
+    grep -q -- '-o StrictHostKeyChecking=yes' "$CALLS"
+    [ ! -e "$SB_ROOT" ]
+}
