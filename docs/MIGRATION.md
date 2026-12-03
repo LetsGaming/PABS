@@ -48,6 +48,7 @@ After the update, run `backup.sh --dry-run`, then one real backup.
 
 - Configured encryption that cannot happen no longer falls back to a plaintext upload. The upload is skipped and the run reports an error. This includes `RCLONE_ENCRYPTION_METHOD="symmetric"` without a passphrase.
 - The archive is streamed into one file after a free space check. Passphrases and the decrypt commands are unchanged.
+- If the new archive would exceed `RCLONE_MAX_STORAGE_GB`, older archives are removed before the upload. The last complete one stays.
 - The new upload and the last complete upload are never pruned, even when the remote then stays above `RCLONE_MAX_STORAGE_GB`. PABS alerts in that case.
 
 **Restore**
