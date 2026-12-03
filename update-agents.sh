@@ -30,7 +30,9 @@ normalize_path
 
 AGENT_SOURCE="$SCRIPT_DIR/src/vm-agent"
 CONFIG_FILE="$SCRIPT_DIR/config.sh"
-PABS_KNOWN_HOSTS="/root/.ssh/pabs_known_hosts"
+
+# shellcheck source=src/lib/ssh.sh
+source "$SCRIPT_DIR/src/lib/ssh.sh"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -103,20 +105,6 @@ if [[ ${#VM_AGENTS[@]} -eq 0 ]]; then
     exit 0
 fi
 
-# Resolve SSH opts from config (same defaults as install-agent.sh)
-BASE_SSH_OPTS=(
-    -o BatchMode=yes
-    -o ConnectTimeout=10
-    -o StrictHostKeyChecking=yes
-    -o "UserKnownHostsFile=$PABS_KNOWN_HOSTS"
-)
-
-# VM_AGENT_SSH_OPTS from config.sh overrides the defaults if present
-if [[ -n "${VM_AGENT_SSH_OPTS[*]+set}" && ${#VM_AGENT_SSH_OPTS[@]} -gt 0 ]]; then
-    BASE_SSH_OPTS=("${VM_AGENT_SSH_OPTS[@]}")
-fi
-
-# ---------------------------------------------------------------------------
 # Counters
 # ---------------------------------------------------------------------------
 
@@ -158,11 +146,8 @@ _update_agent() {
 
     log "[$label] $ssh_user@$vm_host → $remote_dir"
 
-    # Build SSH opts for this agent (per-VM key override, same logic as sections.sh)
-    local ssh_opts=("${BASE_SSH_OPTS[@]}")
-    local key_var="VM_SSH_KEY_${label//-/_}"
-    [[ -n "${!key_var:-}" ]] && ssh_opts+=(-i "${!key_var}")
-    [[ -n "${VM_SSH_KEY:-}" && -z "${!key_var:-}" ]] && ssh_opts+=(-i "$VM_SSH_KEY")
+    vm_ssh_opts "$label"
+    local ssh_opts=("${VM_SSH_OPTS[@]}")
 
     # Connectivity check
     if ! ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" exit 2>/dev/null; then
@@ -200,16 +185,7 @@ _update_agent() {
             || copy_rc=$?
     else
         log_warn "[$label] rsync not available on remote — falling back to scp"
-        local scp_opts=(
-            -o BatchMode=yes
-            -o ConnectTimeout=10
-            -o StrictHostKeyChecking=yes
-            -o "UserKnownHostsFile=$PABS_KNOWN_HOSTS"
-        )
-        [[ -n "${!key_var:-}"     ]] && scp_opts+=(-i "${!key_var}")
-        [[ -n "${VM_SSH_KEY:-}"   ]] && [[ -z "${!key_var:-}" ]] && scp_opts+=(-i "$VM_SSH_KEY")
-
-        scp -q -r "${scp_opts[@]}" "$AGENT_SOURCE/." "$ssh_user@$vm_host:$remote_dir/" \
+        scp -q -r "${ssh_opts[@]}" "$AGENT_SOURCE/." "$ssh_user@$vm_host:$remote_dir/" \
             2>&1 | sed "s/^/[$label]   /" \
             || copy_rc=$?
     fi

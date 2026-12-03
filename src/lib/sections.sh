@@ -311,10 +311,8 @@ section_vm_agents() {
 
         log "  [$label] $ssh_user@$vm_host"
 
-        local ssh_opts=("${VM_AGENT_SSH_OPTS[@]}")
-        local key_var="VM_SSH_KEY_${label//-/_}"
-        [[ -n "${!key_var:-}" ]] && ssh_opts+=(-i "${!key_var}")
-        [[ -n "${VM_SSH_KEY:-}" && -z "${!key_var:-}" ]] && ssh_opts+=(-i "$VM_SSH_KEY")
+        vm_ssh_opts "$label"
+        local ssh_opts=("${VM_SSH_OPTS[@]}")
 
         if ! ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" exit 2>/dev/null; then
             log "  ✗  [$label] Cannot connect to $vm_host — skipping"

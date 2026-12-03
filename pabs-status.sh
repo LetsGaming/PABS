@@ -42,6 +42,7 @@ done
 
 source "$PABS_DIR/config.sh"
 source "$PABS_DIR/src/lib/backups.sh"
+source "$PABS_DIR/src/lib/ssh.sh"
 source "$PABS_DIR/src/lib/usb_health.sh"
 source "$PABS_DIR/src/lib/host_health.sh"
 
@@ -172,12 +173,9 @@ else
         read -r label vm_host ssh_user agent_path <<< "$entry"
         [[ -z "$label" ]] && continue
 
-        ssh_opts=("${VM_AGENT_SSH_OPTS[@]}")
-        key_var="VM_SSH_KEY_${label//-/_}"
-        [[ -n "${!key_var:-}" ]] && ssh_opts+=(-i "${!key_var}")
-        [[ -n "${VM_SSH_KEY:-}" && -z "${!key_var:-}" ]] && ssh_opts+=(-i "$VM_SSH_KEY")
+        vm_ssh_opts "$label"
 
-        if ssh "${ssh_opts[@]}" -o ConnectTimeout=5 "$ssh_user@$vm_host" exit 2>/dev/null; then
+        if ssh "${VM_SSH_OPTS[@]}" -o ConnectTimeout=5 "$ssh_user@$vm_host" exit 2>/dev/null; then
             _ok "[$label] $ssh_user@$vm_host"
         else
             _fail "[$label] $ssh_user@$vm_host — unreachable"

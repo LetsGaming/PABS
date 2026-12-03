@@ -13,6 +13,7 @@
 #   src/lib/env.sh               ← PATH normalization, command probes (sourced first)
 #   src/lib/core.sh              ← logging, lock, trap, notifications
 #   src/lib/backups.sh           ← queries on the backups on USB
+#   src/lib/ssh.sh               ← SSH options for VM agent connections
 #   src/lib/offsite.sh           ← rclone encryption, upload, retention pruning
 #   src/lib/preflight.sh         ← pre-flight validation checks
 #   src/lib/sections.sh          ← 8 backup section functions + helpers
@@ -82,6 +83,7 @@ readonly SCRIPT_VERSION DATE
 #   core.sh sets up logging and the ERR/EXIT trap; everything after needs log()
 source "$PABS_DIR/src/lib/core.sh"
 source "$PABS_DIR/src/lib/backups.sh"
+source "$PABS_DIR/src/lib/ssh.sh"
 source "$PABS_DIR/src/lib/offsite.sh"
 source "$PABS_DIR/src/lib/preflight.sh"
 source "$PABS_DIR/src/lib/sections.sh"

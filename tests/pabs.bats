@@ -754,3 +754,35 @@ _source_preflight() {
     [[ "$output" != *".tmp"* ]]
     [[ "$output" != *"zzz-notes"* ]]
 }
+
+# ---------------------------------------------------------------------------
+# SSH options per agent label
+# ---------------------------------------------------------------------------
+
+@test "vm_ssh_opts: a per-label key beats the shared key, dashes and dots map to underscores" {
+    strict_run "
+        source '$PABS_DIR/src/lib/ssh.sh'
+        VM_AGENT_SSH_OPTS=(-o BatchMode=yes); VM_SSH_KEY=/k/shared; VM_SSH_KEY_my_vm_lan=/k/own
+        vm_ssh_opts my-vm.lan; echo \"\${VM_SSH_OPTS[*]}\"
+        vm_ssh_opts other;     echo \"\${VM_SSH_OPTS[*]}\""
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "-o BatchMode=yes -i /k/own" ]
+    [ "${lines[1]}" = "-o BatchMode=yes -i /k/shared" ]
+}
+
+@test "section_vm_agents: a label with a dot does not abort the run" {
+    mkdir -p "$BATS_TEST_TMPDIR/stage/tree"
+    strict_run "
+        source '$PABS_DIR/src/lib/backups.sh'
+        [ ! -f '$PABS_DIR/src/lib/ssh.sh' ] || source '$PABS_DIR/src/lib/ssh.sh'
+        source '$PABS_DIR/src/lib/sections.sh'
+        log() { echo \"\$*\"; }; log_warn() { log \"\$*\"; }; log_err() { log \"\$*\"; }
+        ssh() { return 255; }
+        LOCAL_STAGE_BASE='$BATS_TEST_TMPDIR/stage'; STAGE_DIR=\"\$LOCAL_STAGE_BASE/tree\"
+        DATE=d; LOG='$BATS_TEST_TMPDIR/log'; RUN_NOTICES=()
+        VM_AGENT_SSH_OPTS=(-o BatchMode=yes); VM_SSH_KEY=''
+        VM_AGENTS=('web.lan 192.0.2.1 root /opt/pabs-agent/agent.sh')
+        section_vm_agents"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"[web.lan] Cannot connect"* ]]
+}
