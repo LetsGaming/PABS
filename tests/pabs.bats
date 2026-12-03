@@ -2408,3 +2408,48 @@ _offsite_encrypted_run() {
     [ -z "$(ls -A "$REMOTE")" ]
     grep -q 'ERR: Offsite: not enough space' "$BATS_TEST_TMPDIR/out"
 }
+
+# ---------------------------------------------------------------------------
+# Discord delivery
+# ---------------------------------------------------------------------------
+
+# A curl that records its arguments and stdin apart. Call before dispatch_alert.
+_record_curl() {
+    export CURL_ARGS="$BATS_TEST_TMPDIR/curl-args" CURL_STDIN="$BATS_TEST_TMPDIR/curl-stdin"
+    curl() {
+        printf '%s
+' "$@" > "$CURL_ARGS"
+        [[ " $* " != *" --config - "* ]] || cat > "$CURL_STDIN"
+        return "${CURL_RC:-0}"
+    }
+}
+
+@test "dispatch_alert: bounded message without mentions" {
+    _source_core
+    _record_curl
+    python3 --version >/dev/null 2>&1 || python3() { python "$@"; }
+    DISCORD_WEBHOOK="https://example.invalid/hook"
+    local long
+    long=$(printf '@everyone %.0s' {1..400})
+
+    dispatch_alert "$long"
+
+    grep -qx -- '--fail' "$CURL_ARGS"
+    python3 -c 'import json,sys
+d = json.loads(sys.argv[1])
+assert len(d["content"]) <= 2000 and d["content"].endswith("[truncated]")
+assert d["allowed_mentions"] == {"parse": []}' "$(grep '^{' "$CURL_ARGS")"
+}
+
+@test "dispatch_alert: a rejected webhook is logged" {
+    _source_core
+    _record_curl
+    python3() { echo '{}'; }
+    mkdir -p "$BACKUP_ROOT"
+    DISCORD_WEBHOOK="https://example.invalid/hook"
+    export CURL_RC=22
+
+    dispatch_alert "message"
+
+    grep -q 'Discord webhook delivery failed' "$LOG"
+}

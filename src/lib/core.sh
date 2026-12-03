@@ -97,7 +97,7 @@ print(json.dumps({"content": text, "allowed_mentions": {"parse": []}}))' \
             "$full_msg")
         # Delivery is best-effort and never fails the backup, but a permanently
         # broken webhook should be discoverable — record the outcome in the log.
-        if curl -s -X POST \
+        if curl -s --fail -X POST \
              -H "Content-Type: application/json" \
              -d "$json" \
              --max-time 10 \
