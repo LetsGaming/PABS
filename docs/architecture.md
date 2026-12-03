@@ -190,7 +190,7 @@ Proxmox host (_run_agent continued)
 ├── parse agent stdout: file paths + PABS-NOTICE lines (v3.6 — items the
 │   agent reports as NOT backed up; folded into the run summary and alert)
 ├── rsync bundle(s) from VM to local staging
-├── cleanup /tmp/pabs-bundle-* on remote
+├── cleanup of the bundle on the remote
 ├── check staging free space (abort if below VM_AGENT_STAGE_MIN_FREE_KB)
 └── log bundle size, continue with next agent
 
@@ -200,7 +200,7 @@ only ever delete bundles the agent had just produced. Cross-run retention is
 handled by rotate_old_backups on the USB side.)
 ```
 
-The agent runs entirely inside the VM's `/tmp/` — it never writes to any persistent path on the VM, only reads. If the agent or the rsync fails, the error is logged and the backup continues with the next agent (non-fatal).
+The agent builds the bundle in `/tmp/`, or in `/var/tmp/` when `/tmp` is held in RAM (override: `AGENT_STAGE_BASE`). It needs room there for the staged files plus the compressed bundle. It writes nowhere else on the VM, and the host deletes the bundle after pulling it. If the agent or the rsync fails, the error is logged and the backup continues with the next agent (non-fatal).
 
 ### Parallel agent execution
 

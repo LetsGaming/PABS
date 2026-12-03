@@ -64,6 +64,7 @@ else
 fi
 unset _AGENT_DIR
 STAGE_DIR=""
+BUNDLE_TMP=""
 
 # -----------------------------------------------------------------------------
 # LOGGING  (writes to stderr so stdout stays clean for any future pipe use)
@@ -79,7 +80,8 @@ die()      { echo "[pabs-agent] FATAL: $*" >&2; exit 1; }
 # -----------------------------------------------------------------------------
 
 _cleanup() {
-    [[ -n "$STAGE_DIR" && -d "$STAGE_DIR" ]] && rm -rf "$STAGE_DIR"
+    if [[ -n "$STAGE_DIR" && -d "$STAGE_DIR" ]]; then rm -rf "$STAGE_DIR"; fi
+    if [[ -n "$BUNDLE_TMP" ]]; then rm -f "$BUNDLE_TMP"; fi
 }
 trap _cleanup EXIT
 
@@ -253,6 +255,11 @@ do_install() {
 # Space-separated list of additional files or directories to back up.
 # EXTRA_PATHS="/opt/myapp/config /var/lib/myservice"
 
+# --- Where the bundle is built ---
+# Default: /tmp, or /var/tmp when /tmp is held in RAM (tmpfs).
+# Needs room for the staged files plus the compressed bundle.
+# AGENT_STAGE_BASE="/var/tmp"
+
 EOF
 
     # Append type-specific comments
@@ -410,7 +417,19 @@ main() {
 
     log "PABS Agent v${AGENT_VERSION} | type: $vm_type | host: $(hostname)"
 
-    STAGE_DIR=$(mktemp -d /tmp/pabs-agent-XXXXXX)
+    # A /tmp held in RAM is too small for large bundles, so those go to disk.
+    # AGENT_STAGE_BASE in the agent config overrides the choice.
+    local stage_base="${AGENT_STAGE_BASE:-}"
+    if [[ -z "$stage_base" ]]; then
+        stage_base=/tmp
+        if [[ "$(findmnt -no FSTYPE /tmp 2>/dev/null || true)" == "tmpfs" && -d /var/tmp ]]; then
+            stage_base=/var/tmp
+        fi
+    fi
+    if [[ "$stage_base" != "/tmp" ]]; then
+        output_path="$stage_base/$(basename "$output_path")"
+    fi
+    STAGE_DIR=$(mktemp -d "$stage_base/pabs-agent-XXXXXX")
 
     load_type_handler "$vm_type"
     run_backup   # defined by the loaded handler
@@ -456,6 +475,7 @@ Kernel:   $(uname -r)
         final_path="${output_path}.tar.zst"
         log "Compressing bundle..."
         local bundle_tmp="${final_path}.tmp"
+        BUNDLE_TMP="$bundle_tmp"
         tar -C "$STAGE_DIR" -cf - . | zstd -q -T0 -o "$bundle_tmp"
         mv "$bundle_tmp" "$final_path"
         log "Bundle written: $final_path"

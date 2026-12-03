@@ -693,3 +693,21 @@ _source_preflight() {
     [[ "$output" == *"Version: $PABS_VERSION"* ]]
     [[ "$output" != *"Version: "$'\n'* ]]
 }
+
+# ---------------------------------------------------------------------------
+# VM agent: where the bundle is built
+# ---------------------------------------------------------------------------
+
+@test "agent: AGENT_STAGE_BASE holds the bundle and no staging folder stays behind" {
+    [ "$(id -u)" -eq 0 ] || skip "the agent runs as root"
+    command -v zstd >/dev/null || skip "needs zstd"
+    base="$BATS_TEST_TMPDIR/stage"
+    weekly="$BATS_TEST_TMPDIR/backups/server/archives/weekly"
+    mkdir -p "$base" "$weekly"
+    echo world > "$weekly/minecraft_backup_test.tar.zst"
+    AGENT_STAGE_BASE="$base" PABS_TYPE="minecraft" MINECRAFT_BASE="$BATS_TEST_TMPDIR/backups"         MINECRAFT_SERVER_BASE="$BATS_TEST_TMPDIR/server" MC_MIN_AGE_MINUTES=0         run bash -c "bash '$PABS_DIR/src/vm-agent/agent.sh' --bundle-output /tmp/pabs-bundle-test 2>/dev/null"
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "$base/pabs-bundle-test.tar.zst" ]
+    [ -s "$base/pabs-bundle-test.tar.zst" ]
+    [ -z "$(find "$base" -maxdepth 1 \( -name 'pabs-agent-*' -o -name '*.tmp' \))" ]
+}

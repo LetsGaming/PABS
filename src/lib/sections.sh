@@ -410,6 +410,9 @@ section_vm_agents() {
         # Always clean up remote files, even on partial failure
         ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" \
             "rm -f '${remote_prefix}'.*" 2>/dev/null || true
+        for remote_file in "${remote_files[@]}"; do
+            ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" "rm -f -- '$remote_file'" 2>/dev/null || true
+        done
 
         $pull_ok || return 1
 

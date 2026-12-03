@@ -107,6 +107,8 @@ Run a full backup and verify bundles appear at `/mnt/backup-usb/proxmox-backup/<
 
 All agent configuration is applied from the Proxmox host at install time via `--set KEY=VALUE` flags. No manual SSH into the VM required afterwards.
 
+`AGENT_STAGE_BASE` (all types) sets where the bundle is built. Without it the agent uses `/tmp`, or `/var/tmp` when `/tmp` is a tmpfs, because a bundle larger than the RAM disk fails with `zstd` exit code 70. Room is needed for the staged files plus the compressed bundle.
+
 `--set` can be repeated:
 
 ```bash
