@@ -130,13 +130,11 @@ If USB space is insufficient, PABS attempts auto-recovery: it purges the oldest 
 
 ## Lock file
 
-`LOCK_FILE` at `$LOCAL_STAGE_BASE/.backup.lock` prevents concurrent runs. Acquired at startup via `flock -n` (fails immediately if already held), released on exit via the `ERR EXIT` trap.
+`LOCK_FILE` at `$LOCAL_STAGE_BASE/.backup.lock` prevents concurrent runs. `backup.sh` takes it with `flock -n`. A second run does not start: it logs this, sends a `SKIPPED` alert and exits with status 1. `--dry-run` takes no lock.
 
-If a previous run was killed hard (SIGKILL, power loss mid-run), the lock file may remain. `pabs-status.sh` warns about a stale lock. Clear it manually:
+The file stays on disk after every run. Do not delete it. The lock belongs to the running process, and the kernel releases it when that process ends, also after `SIGKILL` or a power loss. A leftover file therefore blocks nothing. Deleting the file while a backup runs would let a second run start next to it.
 
-```bash
-rm /var/tmp/pabs-stage/.backup.lock
-```
+`pabs-status.sh` tests the lock itself with `flock -n` and warns only while a backup holds it.
 
 ---
 
