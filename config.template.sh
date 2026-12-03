@@ -3,7 +3,7 @@
 # PABS Configuration Template
 # Copy to config.sh before editing. config.sh is .gitignored — git pulls
 # never touch your settings.
-# Proxmox Automated Backup System — v3.6
+# Proxmox Automated Backup System: v3.7
 #
 # This is the ONLY file you need to edit for a standard setup.
 # All other files are library code that should not require changes.
@@ -20,7 +20,8 @@ USB_MOUNT="/mnt/backup-usb"
 # Leave empty to skip UUID check (less safe — any drive at USB_MOUNT will be used)
 TARGET_UUID=""
 
-# How many completed weekly backups to keep before rotating old ones
+# How many completed weekly backups to keep before rotating old ones.
+# The newest complete backup is never rotated, so one more can remain.
 KEEP_BACKUPS=4
 
 # -----------------------------------------------------------------------------
@@ -32,6 +33,7 @@ KEEP_BACKUPS=4
 # (roughly: all configs + VM agent bundles combined).
 #
 # DEFAULT: /var/tmp/pabs-stage  (survives reboots, lives on root LVM)
+# The directory must be owned by root. PABS refuses to run otherwise.
 #
 # ⚠  On Proxmox nodes with a small root partition (common with LVM-thin or
 #    ZFS installs), root may only be 20–30 GB. If your archives are large,
@@ -68,9 +70,8 @@ LOCAL_STAGE_WARN_GB=5
 #   label       Short name. Used for the backup subfolder and log output.
 #               Must be unique. Use lowercase-with-dashes.
 #   ip/host     Address reachable from this Proxmox host.
-#   ssh-user    SSH user on the VM. Needs read access to config paths,
-#               write access to /tmp, and permission to run the agent.
-#               Typically 'root' for LXCs, or a dedicated 'backup' user.
+#   ssh-user    SSH user on the VM. Must be root (or another user with uid 0):
+#               the agent refuses to run otherwise.
 #   agent-path  Full path to agent.sh on the remote VM.
 #               Default install location: /opt/pabs-agent/agent.sh
 #
@@ -79,7 +80,7 @@ LOCAL_STAGE_WARN_GB=5
 #       "docker-vm    192.168.1.10   root    /opt/pabs-agent/agent.sh"
 #       "haos         192.168.1.20   root    /opt/pabs-agent/agent.sh"
 #       "pihole-lxc   192.168.1.30   root    /opt/pabs-agent/agent.sh"
-#       "adguard-lxc  192.168.1.31   backup  /opt/pabs-agent/agent.sh"
+#       "adguard-lxc  192.168.1.31   root    /opt/pabs-agent/agent.sh"
 #   )
 #
 # Leave empty to skip VM agent backups entirely:
@@ -137,12 +138,13 @@ VM_AGENT_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 \
 # NOTIFICATIONS
 # -----------------------------------------------------------------------------
 
-# Discord webhook URL — alerts fire on failure, space recovery, and success.
+# Discord webhook URL. Alerts fire on failures, warnings and success.
 # Create one at: Server Settings → Integrations → Webhooks
 # Leave empty to disable.
 DISCORD_WEBHOOK=""
 
-# Email address for fallback failure alerts (leave empty to disable).
+# Email address for failure and warning alerts, and for a success that has
+# notices (leave empty to disable).
 # Requires: apt install mailutils + a working MTA (e.g. postfix/nullmailer)
 NOTIFY_EMAIL=""
 
@@ -156,7 +158,7 @@ NOTIFY_EMAIL=""
 BACKUP_ZFS="true"
 
 # Offsite sync via rclone — provides the third copy for 3-2-1 backup compliance.
-# Runs after each successful USB commit. Non-fatal: USB backup is always intact.
+# Runs after each successful USB commit. A failure leaves the USB backup intact.
 #
 # Prerequisites:
 #   apt install rclone
@@ -191,6 +193,9 @@ OFFSITE_TMP_DIR=""
 # Controls how many backups to keep on the offsite remote and how much storage
 # to consume. Useful for fitting within free-tier limits (OneDrive 5 GB,
 # Google Drive 15 GB) while guaranteeing a minimum number of restore points.
+#
+# The new upload and the last upload of a complete backup are never pruned, even
+# when the remote then stays above a limit. An alert reports that.
 #
 # RCLONE_KEEP_MIN  — Never delete below this many offsite backups, even if
 #                    RCLONE_KEEP_MAX or RCLONE_MAX_STORAGE_GB would require it.
@@ -228,6 +233,9 @@ RCLONE_MAX_STORAGE_GB=0
 #
 # To decrypt and extract a backup manually:
 #   gpg -d <DATE>.tar.zst.gpg | tar --use-compress-program=zstd -xf -
+#
+# If encryption is configured but cannot happen (no gpg, or a method without a
+# passphrase), nothing is uploaded and the run reports an error.
 #
 # RCLONE_ENCRYPTION_PASSWORD — Passphrase. Leave empty to disable encryption.
 #                              Required to restore: store this passphrase safely

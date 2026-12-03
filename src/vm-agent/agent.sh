@@ -52,7 +52,7 @@ umask 077
 # failures visible in the PABS backup log. The trap fires before exit.
 trap 'echo "[pabs-agent] FATAL: exited with code $? at line $LINENO (${BASH_COMMAND})" >&2' ERR
 
-AGENT_VERSION="1.1"
+AGENT_VERSION="1.2"
 # Config file path resolution:
 #   1. Prefer a config file co-located with the agent itself
 #      (e.g. /config/.pabs-agent/config on HAOS — survives OS updates because
@@ -412,7 +412,8 @@ EOF
 # Encrypt the snapshot with a password (leave empty for no encryption)
 # HAOS_BACKUP_PASSWORD=""
 
-# How many pabs-* backups to keep on the HA host (oldest are pruned after pull)
+# How many pabs-* backups to keep on the HA host, oldest by date removed first.
+# The one of the current run always stays.
 # HAOS_KEEP_ON_HOST=1
 
 # Max seconds to wait for HA to finish creating the snapshot
