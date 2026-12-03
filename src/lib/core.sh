@@ -18,6 +18,7 @@
 PABS_FALLBACK_LOG="${PABS_FALLBACK_LOG:-/var/log/pabs-local.log}"
 
 _append_log() {
+    [[ "${DRY_RUN:-false}" != "true" ]] || return 0
     local line="$1"
     local dir="${LOG%/*}"
     [[ "$dir" == "$LOG" ]] && dir="."
@@ -74,6 +75,11 @@ dispatch_alert() {
     local message="$1"
     local full_msg
     full_msg="[$(hostname)] Proxmox Backup v${SCRIPT_VERSION}: $message"
+
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        log "  [DRY-RUN] would alert: $message"
+        return 0
+    fi
 
     # python3 handles JSON serialisation correctly for all edge cases (tabs,
     # control characters, non-ASCII, nested quotes). Message passed as argv —

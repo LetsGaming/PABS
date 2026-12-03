@@ -56,7 +56,7 @@ for arg in "$@"; do
         --help|-h)
             echo "Usage: $0 [--dry-run] [--verify[=BACKUP_DIR]]"
             echo "  --dry-run  Run preflight checks and log what would be backed up."
-            echo "             No files are written to staging or USB."
+            echo "             Writes nothing and sends no alerts."
             echo "  --verify   Verify the MANIFEST.sha256 of the latest backup on USB"
             echo "             (or of =BACKUP_DIR if given) without running a backup."
             echo "             Exit: 0 = all checksums OK, 1 = failure/corruption."
@@ -144,12 +144,12 @@ fi
 # Validate config before doing anything destructive or slow.
 validate_config
 
-mkdir -p "$BACKUP_ROOT" "$LOCAL_STAGE_BASE"
+maybe_run "mkdir $BACKUP_ROOT $LOCAL_STAGE_BASE" mkdir -p "$BACKUP_ROOT" "$LOCAL_STAGE_BASE"
 
 # Log rotation — when backup.log exceeds 2 MB, shift existing rotated logs
 # (.1 → .2 → ... → .5) and move the current log to .1. backup.log.5 is
 # discarded when a .6 would be created. Keeps up to 5 archived logs.
-if [[ -f "$LOG" ]] && [[ $(stat -c%s "$LOG" 2>/dev/null || echo 0) -gt 2097152 ]]; then
+if [[ "$DRY_RUN" != "true" && -f "$LOG" ]] && [[ $(stat -c%s "$LOG" 2>/dev/null || echo 0) -gt 2097152 ]]; then
     for i in 4 3 2 1; do
         [[ -f "${LOG}.${i}" ]] && mv "${LOG}.${i}" "${LOG}.$((i+1))"
     done
@@ -157,7 +157,7 @@ if [[ -f "$LOG" ]] && [[ $(stat -c%s "$LOG" 2>/dev/null || echo 0) -gt 2097152 ]
 fi
 
 [[ "$DRY_RUN" == "true" ]] && log "======== DRY-RUN MODE — no writes will occur ========"
-acquire_lock
+maybe_run "acquire lock $LOCK_FILE" acquire_lock
 maybe_run "remove interrupted USB transfers" remove_interrupted_transfers
 
 log "========================================"
@@ -208,7 +208,6 @@ if [[ "$DRY_RUN" == "true" ]]; then
     log "Warnings : $WARNINGS"
     log "Errors   : $ERRORS"
     log "========================================"
-    release_lock
     trap - ERR EXIT
     exit 0
 fi

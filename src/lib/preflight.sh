@@ -44,8 +44,10 @@ check_usb_mounted() {
         || die "Nothing mounted at $USB_MOUNT. Mount the USB first: mount /dev/sdX1 $USB_MOUNT"
 
     # Write-test catches hardware read-only switches before we attempt a full backup
-    touch "$USB_MOUNT/.write_test" 2>/dev/null && rm -f "$USB_MOUNT/.write_test" \
-        || die "USB at $USB_MOUNT is mounted read-only."
+    if [[ "${DRY_RUN:-false}" != "true" ]]; then
+        touch "$USB_MOUNT/.write_test" 2>/dev/null && rm -f "$USB_MOUNT/.write_test" \
+            || die "USB at $USB_MOUNT is mounted read-only."
+    fi
 
     # Filesystem capability check — warn on filesystems that cannot store symlinks
     # or Unix permissions. exFAT/FAT32/NTFS will cause the USB rsync transfer to
@@ -108,9 +110,14 @@ check_local_stage_space() {
     needed_kb=$(_estimate_backup_kb)
     local needed_with_margin=$(( needed_kb * 12 / 10 ))
 
+    # --dry-run does not create the stage, so measure its closest existing parent.
+    local stage_dir="$LOCAL_STAGE_BASE"
+    while [[ ! -d "$stage_dir" ]]; do
+        stage_dir=$(dirname "$stage_dir")
+    done
+
     local available_kb
-    available_kb=$(df -k "$LOCAL_STAGE_BASE" 2>/dev/null | awk 'NR==2{print $4}' \
-        || df -k "$(dirname "$LOCAL_STAGE_BASE")" | awk 'NR==2{print $4}')
+    available_kb=$(df -k "$stage_dir" | awk 'NR==2{print $4}')
 
     if [[ $available_kb -lt $needed_with_margin ]]; then
         die "Not enough local staging space. Need ~$(( needed_with_margin / 1024 ))MB, \
@@ -119,7 +126,7 @@ have $(( available_kb / 1024 ))MB free. Adjust LOCAL_STAGE_BASE in config.sh."
 
     # Warn if staging is on the root device with low headroom
     local stage_dev root_dev
-    stage_dev=$(df -k "$LOCAL_STAGE_BASE" | awk 'NR==2{print $1}')
+    stage_dev=$(df -k "$stage_dir" | awk 'NR==2{print $1}')
     root_dev=$(df -k / | awk 'NR==2{print $1}')
     local warn_threshold_kb=$(( LOCAL_STAGE_WARN_GB * 1024 * 1024 ))
     if [[ "$stage_dev" == "$root_dev" && $available_kb -lt $warn_threshold_kb ]]; then

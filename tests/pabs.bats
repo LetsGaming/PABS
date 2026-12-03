@@ -925,3 +925,33 @@ _core_child() {
     [ -d "$SB_ROOT/2025-01-02_03-00-00" ]
     [ "$(find "$SB_ROOT" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 1 ]
 }
+
+@test "backup.sh: --dry-run writes nothing and sends nothing" {
+    make_sandbox
+    sandbox_backup 2025-01-01_03-00-00
+    rmdir "$SB_STAGE"
+    # A failing health signal, which alerts on a real run
+    dmesg() { echo "I/O error, dev sdz, sector 1"; }
+    export -f dmesg
+    local before after
+    before=$(find "$SB" -printf '%p %s %T@\n' | sort)
+
+    run_backup --dry-run
+
+    after=$(find "$SB" -printf '%p %s %T@\n' | sort)
+    [ "$status" -eq 0 ]
+    [ "$before" = "$after" ]
+}
+
+@test "check_usb_mounted: --dry-run does not write to the USB" {
+    _fake_system_dirs
+    _source_preflight
+    PATH="$FAKE_SBIN:$FAKE_BIN:$PATH"
+    DRY_RUN=true
+    touch() { echo "TOUCH $*"; return 1; }
+
+    run check_usb_mounted
+
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"TOUCH"* ]]
+}
