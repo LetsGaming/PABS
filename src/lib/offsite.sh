@@ -182,7 +182,8 @@ _offsite_prune() {
             kept_bytes=$(( kept_bytes - ${size_of[$marked]:-0} ))
         done
         if [[ $kept_bytes -gt $cap_bytes ]]; then
-            local over="Offsite usage stays at $(_bytes_to_gb "$kept_bytes")GB, above RCLONE_MAX_STORAGE_GB=$max_gb. The newest upload, the last complete one and RCLONE_KEEP_MIN archives are never pruned. Raise the cap or reduce the backup size."
+            local over
+            over="Offsite usage stays at $(_bytes_to_gb "$kept_bytes")GB, above RCLONE_MAX_STORAGE_GB=$max_gb. The newest upload, the last complete one and RCLONE_KEEP_MIN archives are never pruned. Raise the cap or reduce the backup size."
             log_warn "$over"
             dispatch_alert "$over"
         fi
