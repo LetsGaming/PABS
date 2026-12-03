@@ -215,3 +215,34 @@ install_agent() { run bash "$APP/install-agent.sh" root@192.0.2.1 --dir "$GUEST"
 
 # config_value FILE KEY: what a script that sources FILE sees.
 config_value() { bash -c '. "$1" >/dev/null; printf "%s" "${!2-}"' _ "$1" "$2"; }
+
+# make_agent
+# A copy of the vm-agent in $AGENT without its root check. It builds bundles in
+# $AGENT_BASE and reads the config that agent_config appends to.
+make_agent() {
+    export AGENT="$BATS_TEST_TMPDIR/agent"
+    export AGENT_BASE="$BATS_TEST_TMPDIR/agent-base"
+    export AGENT_LOG="$BATS_TEST_TMPDIR/agent.log"
+    export PABS_AGENT_ETC_CONFIG="$BATS_TEST_TMPDIR/agent-config"
+    export PABS_LEFTOVER_DIRS="$AGENT_BASE"
+    mkdir -p "$AGENT" "$AGENT_BASE"
+    cp -r "$PABS_DIR/src/vm-agent/." "$AGENT/"
+    sed -i 's/\[\[ \$EUID -eq 0 \]\] || die "Run as root"/:/' "$AGENT/agent.sh"
+    printf 'AGENT_STAGE_BASE="%s"\n' "$AGENT_BASE" > "$PABS_AGENT_ETC_CONFIG"
+    zstd() {
+        local out=""
+        while [[ $# -gt 0 ]]; do
+            [[ "$1" != -o ]] || { out="$2"; shift; }
+            shift
+        done
+        cat > "$out"
+    }
+    export -f zstd
+}
+
+agent_config() { printf '%s\n' "$1" >> "$PABS_AGENT_ETC_CONFIG"; }
+
+# stdout of the agent lands in $output, its log in $AGENT_LOG.
+run_agent() {
+    run bash -c 'bash "$AGENT/agent.sh" --bundle-output /tmp/pabs-bundle-vm-d 2>"$AGENT_LOG"'
+}

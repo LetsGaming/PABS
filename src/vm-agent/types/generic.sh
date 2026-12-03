@@ -49,7 +49,7 @@ _noted_paths=()
 # -----------------------------------------------------------------------------
 
 _backup_etc() {
-    [[ "$GENERIC_INCLUDE_ETC" == "true" ]] || return
+    [[ "$GENERIC_INCLUDE_ETC" == "true" ]] || return 0
 
     log "  Staging /etc..."
 
@@ -83,7 +83,7 @@ _backup_etc() {
 }
 
 _backup_cron() {
-    [[ "$GENERIC_INCLUDE_CRON" == "true" ]] || return
+    [[ "$GENERIC_INCLUDE_CRON" == "true" ]] || return 0
 
     stage_path "/etc/crontab"              "System crontab"
     stage_path "/etc/cron.d"               "cron.d jobs"
@@ -93,14 +93,14 @@ _backup_cron() {
 }
 
 _backup_scripts() {
-    [[ "$GENERIC_INCLUDE_SCRIPTS" == "true" ]] || return
+    [[ "$GENERIC_INCLUDE_SCRIPTS" == "true" ]] || return 0
 
     stage_path "/usr/local/bin"  "/usr/local/bin"
     stage_path "/root/scripts"   "/root/scripts"
 }
 
 _backup_packages() {
-    [[ "$GENERIC_INCLUDE_PACKAGES" == "true" ]] || return
+    [[ "$GENERIC_INCLUDE_PACKAGES" == "true" ]] || return 0
 
     stage_cmd "system-state/dpkg-selections.txt" "Installed packages"          dpkg --get-selections
     stage_cmd "system-state/apt-holds.txt"       "APT held packages"           apt-mark showhold
@@ -110,7 +110,7 @@ _backup_packages() {
 }
 
 _backup_extra_paths() {
-    [[ -n "${EXTRA_PATHS:-}" ]] || return
+    [[ -n "${EXTRA_PATHS:-}" ]] || return 0
 
     log "  Staging extra paths..."
     for path in $EXTRA_PATHS; do
@@ -140,15 +140,16 @@ _hint_common_services() {
         ["Jellyfin config"]="/etc/jellyfin"
     )
 
-    for service in $(echo "${!service_paths[@]}" | tr ' ' '\n' | sort); do
-        local path="${service_paths[$service]}"
+    local service path
+    while IFS= read -r service; do
+        path="${service_paths[$service]}"
         if [[ -d "$path" ]]; then
             # Only hint if not already in /etc (already covered) or EXTRA_PATHS
             if [[ "$path" != /etc/* ]] && ! echo "${EXTRA_PATHS:-}" | grep -q "$path"; then
                 hints+=("$service at $path")
             fi
         fi
-    done
+    done < <(printf '%s\n' "${!service_paths[@]}" | sort)
 
     if [[ ${#hints[@]} -gt 0 ]]; then
         log_warn "  Detected service data outside /etc — consider adding to EXTRA_PATHS:"

@@ -1646,3 +1646,20 @@ _wizard_run() {
     [[ "$output" == *"found errors"* ]]
     [[ "$output" != *"Health check passed"* ]]
 }
+
+# ---------------------------------------------------------------------------
+# Generic handler
+# ---------------------------------------------------------------------------
+
+@test "generic agent: a backup with default settings runs to the end" {
+    make_agent
+    agent_config 'PABS_TYPE=generic'
+    rsync() { mkdir -p "${*: -1}/etc"; }
+    export -f rsync
+
+    run_agent
+
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "$AGENT_BASE/pabs-bundle-vm-d.tar.zst" ]
+    grep -q 'Generic backup complete' "$AGENT_LOG"
+}
