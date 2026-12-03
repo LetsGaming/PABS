@@ -1588,3 +1588,32 @@ _source_wizard_step() {
     grep -qxF "pabs-backup-22222222 UUID=22222222-aaaa $PABS_LUKS_KEY_DIR/luks-22222222-aaaa.key luks,nofail" "$PABS_CRYPTTAB"
     [[ "$output" == *"mkfs /dev/mapper/pabs-backup-22222222"* ]]
 }
+
+# ---------------------------------------------------------------------------
+# pabs-status.sh
+# ---------------------------------------------------------------------------
+
+@test "pabs-status: a second problem does not end the check before the summary" {
+    make_sandbox
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    printf '\nhost_health_check() { _warn first; _warn second; }\n' >> "$SB/app/src/lib/host_health.sh"
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *second* ]]
+    [[ "$output" == *"Overall: "* ]]
+}
+
+@test "host_health_check: a degraded ZFS pool does not end the check" {
+    strict_run "
+        source '$PABS_DIR/src/lib/host_health.sh'
+        _ok() { echo \"OK \$*\"; }; _warn() { echo \"WARN \$*\"; }; _fail() { echo \"FAIL \$*\"; }
+        _host_get_root_devices() { echo /dev/sdz; }
+        zpool() { case \"\$*\" in *'-o name'*) echo tank ;; *'-o health'*) echo DEGRADED ;; esac; }
+        for check in dmesg ro_remount ext_superblock smart_health smart_attrs nvme_health; do
+            eval \"_host_check_\$check() { :; }\"
+        done
+        host_health_check"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"FAIL "*"DEGRADED"*"Host drive verdict"* ]]
+}

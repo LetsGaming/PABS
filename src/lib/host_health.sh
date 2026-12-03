@@ -449,8 +449,9 @@ host_health_check() {
         return
     fi
 
-    # ZFS check is pool-level, not per-device
-    _host_check_zfs
+    # ZFS check is pool-level, not per-device. It reports through _fail, so its
+    # status must not end the run.
+    _host_check_zfs || true
 
     local total_score=0
 

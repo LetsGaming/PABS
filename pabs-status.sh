@@ -62,7 +62,7 @@ _record() {
 _say() { if [[ "$JSON_MODE" == "true" ]]; then echo "$@" >&2; else echo "$@"; fi; }
 
 _ok()   { _say "  $PASS  $*"; _record ok   "$*"; }
-_warn() { _say "  $WARN  $*"; _record warn "$*"; [[ $OVERALL -eq 0 ]] && OVERALL=2; }
+_warn() { _say "  $WARN  $*"; _record warn "$*"; [[ $OVERALL -ne 0 ]] || OVERALL=2; }
 _fail() { _say "  $FAIL  $*"; _record fail "$*"; OVERALL=1; }
 
 _say ""
