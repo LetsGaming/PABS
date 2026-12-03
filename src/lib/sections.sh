@@ -298,6 +298,67 @@ check_agent_reachability() {
 # SECTION 8: VM / LXC agent backups
 # -----------------------------------------------------------------------------
 
+# _is_bundle_path PATH NAME: PATH is absolute, its file name is NAME plus an
+# extension, and it holds nothing that a remote shell or rsync would expand.
+_is_bundle_path() {
+    local name="${1##*/}"
+    case "$1" in
+        *\'*|*\**|*\?*|*\[*|*\\*|*/../*) return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+    esac
+    [[ "$name" == "$2".* && "$name" =~ ^[A-Za-z0-9._-]+$ ]]
+}
+
+# _pull_bundle REMOTE_FILE LOCAL_DIR
+# Uses label, vm_host, ssh_user, ssh_opts and remote_has_rsync of the caller.
+# No more than the free space of LOCAL_DIR is accepted, and the result has to be
+# a regular file owned by this user with mode 600. A link on the guest is
+# followed, because the HAOS agent reports a link to the snapshot.
+_pull_bundle() {
+    local remote_file="$1" local_dir="$2"
+    local name="${1##*/}"
+    local dest="$2/${1##*/}"
+    local pull_timeout="${VM_AGENT_PULL_TIMEOUT:-14400}"
+    local free_kb limit want got
+
+    free_kb=$(df -Pk "$local_dir" 2>/dev/null | awk 'NR==2{print $4}') || free_kb=""
+    [[ "$free_kb" =~ ^[0-9]+$ ]] || free_kb=0
+    limit=$(( free_kb * 1024 ))
+
+    want=$(ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" "wc -c < '$remote_file'" 2>>"$LOG" \
+        | tr -d '[:space:]') || want=""
+    if [[ ! "$want" =~ ^[0-9]+$ ]]; then
+        log "  ✗  [$label] Cannot read the size of $name"
+        return 1
+    fi
+    if (( want > limit )); then
+        log "  ✗  [$label] $name ($(( want / 1048576 ))MB) does not fit in the free staging space ($(( free_kb / 1024 ))MB)"
+        return 1
+    fi
+
+    if $remote_has_rsync; then
+        # The guest states the size, so the file size limit of the process is
+        # what really stops a transfer that goes past it.
+        (
+            ulimit -f "$(( free_kb + 1 ))" 2>/dev/null || true
+            timeout "$pull_timeout" rsync -tL -s --chmod=F600 --timeout=600 --max-size="$limit" \
+                -e "ssh ${ssh_opts[*]@Q}" "$ssh_user@$vm_host:$remote_file" "$local_dir/"
+        ) 2>>"$LOG" && [[ -f "$dest" && ! -L "$dest" ]] && return 0
+    elif timeout "$pull_timeout" ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" "cat '$remote_file'" \
+                2>>"$LOG" | head -c "$(( want + 1 ))" > "$dest" \
+            && got=$(wc -c < "$dest" | tr -d '[:space:]') \
+            && [[ "$got" == "$want" ]]; then
+        chmod 600 "$dest"
+        log "  ✓  [$label] pulled $name via ssh (no rsync on remote)"
+        return 0
+    fi
+
+    log "  ✗  [$label] Pull failed or incomplete: $name"
+    rm -f "$dest"
+    return 1
+}
+
 section_vm_agents() {
     log "[8/8] VM agent backups"
 
@@ -407,47 +468,34 @@ section_vm_agents() {
             return 1
         fi
 
-        # Pull every file the agent listed.
-        # -s (--protect-args) stops the remote shell from word-splitting or
-        # glob-expanding the path, so filenames with spaces or metacharacters
-        # are pulled intact rather than silently truncated at the first space.
+        # The guest chooses these names and root acts on them, so only bundle
+        # names of this run are pulled or removed.
+        local pull_ok=true
+        local -a accepted=()
+        for remote_file in "${remote_files[@]}"; do
+            if _is_bundle_path "$remote_file" "${remote_prefix##*/}"; then
+                accepted+=("$remote_file")
+            else
+                log "  ✗  [$label] Rejected unexpected agent output: $(printf '%q' "${remote_file:0:200}")"
+                pull_ok=false
+            fi
+        done
+
         # HAOS (Alpine SSH add-on) has no rsync. Without a fallback its bundle
         # is never pulled. Stream it over ssh instead and compare byte counts.
         local remote_has_rsync=false
         ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" "command -v rsync >/dev/null 2>&1" 2>/dev/null \
             && remote_has_rsync=true
 
-        local pull_ok=true
-        for remote_file in "${remote_files[@]}"; do
-            if $remote_has_rsync; then
-                # -L: the HAOS agent reports a link to the snapshot.
-                if ! rsync -a -L -s -e "ssh ${ssh_opts[*]@Q}" \
-                        "$ssh_user@$vm_host:$remote_file" "$local_dest/" 2>>"$LOG"; then
-                    log "  ✗  [$label] rsync failed for $(basename "$remote_file")"
-                    pull_ok=false
-                fi
-                continue
-            fi
-
-            local dest_file want_bytes got_bytes
-            dest_file="$local_dest/$(basename "$remote_file")"
-            want_bytes=$(ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" \
-                "wc -c < '$remote_file'" 2>>"$LOG" | tr -d '[:space:]')
-            if ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" "cat '$remote_file'" \
-                    > "$dest_file" 2>>"$LOG" \
-                && got_bytes=$(wc -c < "$dest_file" | tr -d '[:space:]') \
-                && [[ "$want_bytes" =~ ^[0-9]+$ && "$got_bytes" == "$want_bytes" ]]; then
-                log "  ✓  [$label] pulled $(basename "$remote_file") via ssh (no rsync on remote)"
-            else
-                log "  ✗  [$label] ssh pull failed or size mismatch for $(basename "$remote_file")"
-                rm -f "$dest_file"
+        for remote_file in ${accepted[@]+"${accepted[@]}"}; do
+            if ! _pull_bundle "$remote_file" "$local_dest"; then
                 pull_ok=false
             fi
         done
 
         # Always clean up remote files, even on partial failure
         ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" "$remote_cleanup" 2>/dev/null || true
-        for remote_file in "${remote_files[@]}"; do
+        for remote_file in ${accepted[@]+"${accepted[@]}"}; do
             ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" "rm -f -- '$remote_file'" 2>/dev/null || true
         done
 

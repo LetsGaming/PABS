@@ -116,6 +116,11 @@ VM_AGENT_MAX_PARALLEL=1
 # many seconds and mark the agent as failed. Default: 600 (10 minutes).
 VM_AGENT_TIMEOUT=600
 
+# Time limit (seconds) for pulling one agent file to the host. A pull is also
+# ended when no data moves for 600 seconds. Raise this for very large bundles
+# on a slow link. Default: 14400 (4 hours).
+VM_AGENT_PULL_TIMEOUT=14400
+
 # Minimum free space (KB) required on local stage after each agent bundle pull.
 # If breached the agent section aborts immediately. Default: 512 MB.
 VM_AGENT_STAGE_MIN_FREE_KB=524288

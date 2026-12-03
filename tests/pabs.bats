@@ -2015,3 +2015,68 @@ _agent_child() {
         grep -qF -- '/tmp /var/tmp -maxdepth 1 -name pabs-bundle-vm1-d.* -exec rm -f -- {} ;' "$FINDS"
     done
 }
+
+# ---------------------------------------------------------------------------
+# What the host pulls from a guest
+# ---------------------------------------------------------------------------
+
+@test "section_vm_agents: pulls only bundle names of this run and removes only those" {
+    make_agent_link
+    echo secret > "$REMOTE_TMP/shadow"
+    echo other > "$REMOTE_TMP/pabs-bundle-vm1-old.tar.zst"
+    remote_bundle pabs-bundle-vm1-d.tar.zst
+    {
+        echo "$REMOTE_TMP/shadow"
+        echo "$REMOTE_TMP/pabs-bundle-vm1-old.tar.zst"
+        echo "pabs-bundle-vm1-d.relative"
+        echo "$REMOTE_TMP/pabs-bundle-vm1-d.x'; touch $BATS_TEST_TMPDIR/injected; '"
+    } >> "$AGENT_OUT"
+
+    run_agent_section
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"errors=1"* ]]
+    [ "$(ls "$HOST_STAGE/tree/vm-agents/vm1")" = pabs-bundle-vm1-d.tar.zst ]
+    [ -f "$REMOTE_TMP/shadow" ]
+    [ -f "$REMOTE_TMP/pabs-bundle-vm1-old.tar.zst" ]
+    [ ! -e "$BATS_TEST_TMPDIR/injected" ]
+}
+
+@test "section_vm_agents: does not pull a file larger than the free staging space" {
+    make_agent_link
+    remote_bundle pabs-bundle-vm1-d.tar.zst
+    local mode
+    for mode in "" 1; do
+        export GUEST_NO_RSYNC=$mode
+        echo data > "$REMOTE_TMP/pabs-bundle-vm1-d.tar.zst"
+
+        run_agent_section "df() { printf 'head\nfake 1 1 0 99%% /\n'; }
+            VM_AGENT_STAGE_MIN_FREE_KB=0"
+
+        [[ "$output" == *"errors=1"* ]]
+        [ ! -e "$HOST_STAGE/tree/vm-agents/vm1/pabs-bundle-vm1-d.tar.zst" ]
+    done
+}
+
+@test "section_vm_agents: pulls without ownership or devices, with size and time limits" {
+    make_agent_link
+    remote_bundle pabs-bundle-vm1-d.tar.zst
+
+    run_agent_section
+
+    [[ "$output" == *"errors=0"* ]]
+    grep -qE '^rsync -tL -s --chmod=F600 --timeout=600 --max-size=[0-9]+ ' "$CALLS"
+    grep -qx 'timeout 14400' "$CALLS"
+}
+
+@test "section_vm_agents: a pull that leaves no regular file fails" {
+    make_agent_link
+    remote_bundle pabs-bundle-vm1-d.tar.zst
+    rsync() { :; }
+    export -f rsync
+
+    run_agent_section
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"errors=1"* ]]
+}
