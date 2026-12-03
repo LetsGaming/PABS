@@ -1456,3 +1456,23 @@ _wizard_add_vm() {
     [ "$(config_value "$APP/config.sh" VM_AGENTS)" = "web  192.0.2.1  root  $GUEST/agent.sh" ]
     [ "$(grep -c 'agent.sh"$' "$APP/config.sh")" -eq "$(( $(grep -c 'agent.sh"$' "$PABS_DIR/config.template.sh") + 1 ))" ]
 }
+
+@test "vm_ssh_opts: a per-label port comes before the shared options" {
+    strict_run "
+        source '$PABS_DIR/src/lib/ssh.sh'
+        VM_AGENT_SSH_OPTS=(-o Port=22); VM_SSH_KEY=''; VM_SSH_PORT_ha_os=22222
+        vm_ssh_opts ha-os; echo \"\${VM_SSH_OPTS[*]}\"
+        vm_ssh_opts other; echo \"\${VM_SSH_OPTS[*]}\""
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "-o Port=22222 -o Port=22" ]
+    [ "${lines[1]}" = "-o Port=22" ]
+}
+
+@test "install-agent: --port is stored for backup runs" {
+    make_guest
+
+    install_agent --label ha-os --port 22222
+
+    [ "$status" -eq 0 ]
+    [ "$(config_value "$APP/config.sh" VM_SSH_PORT_ha_os)" = "22222" ]
+}

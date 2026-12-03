@@ -157,6 +157,14 @@ VM_SSH_KEY_docker_vm="/root/.ssh/id_ed25519_dockervm"
 VM_SSH_KEY_pihole_lxc="/root/.ssh/id_ed25519_pihole"
 ```
 
+### Per-VM SSH port
+
+Format: `VM_SSH_PORT_<label>`, with every character outside `A-Z a-z 0-9 _` replaced by an underscore. Set it when a VM does not listen on port 22. `install-agent.sh --port` writes it. It applies to backup, status and update runs, and beats a port in `VM_AGENT_SSH_OPTS`:
+
+```bash
+VM_SSH_PORT_haos=22222
+```
+
 ### `VM_AGENT_KEEP_BUNDLES` *(removed in v3.6)*
 
 This option no longer exists. Each dated backup is a full, independent snapshot containing exactly one bundle per VM, so there was never anything to prune inside a run — the old prune could only ever delete bundles an agent had just produced. Cross-run retention is handled by `KEEP_BACKUPS`. A leftover `VM_AGENT_KEEP_BUNDLES` value in an existing `config.sh` is harmless and simply ignored.

@@ -23,6 +23,13 @@ vm_ssh_opts() {
     if [[ -n "$key" ]]; then
         VM_SSH_OPTS+=(-i "$key")
     fi
+
+    # First value wins in ssh, so the port of one VM goes before the shared options.
+    local port_var="VM_SSH_PORT_${1//[^A-Za-z0-9_]/_}"
+    local port="${!port_var:-}"
+    if [[ -n "$port" ]]; then
+        VM_SSH_OPTS=(-o "Port=$port" "${VM_SSH_OPTS[@]}")
+    fi
 }
 
 # vm_scp_opts

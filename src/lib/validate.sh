@@ -114,6 +114,11 @@ validate_config() {
                 log_err "VM_AGENTS label '$l' has unsafe characters (allowed: A-Z a-z 0-9 . _ -)"
                 : $(( errors++ ))
             fi
+            local port_var="VM_SSH_PORT_${l//[^A-Za-z0-9_]/_}"
+            if [[ -n "${!port_var:-}" ]] && ! _is_pint "${!port_var}"; then
+                log_err "$port_var must be a port number (got '${!port_var}')"
+                : $(( errors++ ))
+            fi
             if [[ "$seen_labels" == *" $l "* ]]; then
                 log_err "VM_AGENTS has duplicate label '$l' — labels must be unique"
                 : $(( errors++ ))

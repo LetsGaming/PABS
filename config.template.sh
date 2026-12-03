@@ -98,6 +98,10 @@ VM_SSH_KEY=""
 # Example for label "docker-vm":
 #   VM_SSH_KEY_docker_vm="/root/.ssh/id_ed25519_dockervm"
 
+# Per-VM SSH port: set VM_SSH_PORT_<label> (same naming) when a VM does not
+# listen on 22. install-agent.sh --port writes it. Example for the HAOS add-on:
+#   VM_SSH_PORT_haos=22222
+
 # (VM_AGENT_KEEP_BUNDLES was removed in v3.6: each dated backup is a full,
 #  independent snapshot containing exactly one bundle per VM, so there was
 #  never anything to prune inside a run. Cross-run retention is KEEP_BACKUPS.)

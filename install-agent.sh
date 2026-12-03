@@ -95,6 +95,10 @@ if [[ -n "$SSH_KEY" ]]; then
 fi
 
 if [[ -n "$SSH_PORT" ]]; then
+    [[ "$SSH_PORT" =~ ^[1-9][0-9]*$ ]] || {
+        echo "--port needs a port number"
+        exit 1
+    }
     SSH_OPTS+=(-p "$SSH_PORT")
 fi
 
@@ -398,6 +402,19 @@ else
         exit 1
     fi
     log "  ✓ Added to VM_AGENTS: $ENTRY"
+fi
+
+# Backup, status and update runs read the port from here. 22 is only written to
+# replace a port stored earlier.
+if [[ -n "$SSH_PORT" ]]; then
+    PORT_KEY="VM_SSH_PORT_${LABEL//[^A-Za-z0-9_]/_}"
+    if [[ "$SSH_PORT" != "22" || -n "$(_cfg_get "$PORT_KEY")" ]]; then
+        if ! _cfg_set_raw "$PORT_KEY" "$SSH_PORT"; then
+            log "ERROR: could not store the SSH port. Add $PORT_KEY=$SSH_PORT to $CONFIG by hand."
+            exit 1
+        fi
+        log "  ✓ Stored $PORT_KEY=$SSH_PORT"
+    fi
 fi
 
 log ""
