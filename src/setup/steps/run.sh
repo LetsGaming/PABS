@@ -31,9 +31,13 @@ _run_backup() {
     echo ""
     _info "Running backup${mode:+ ($mode)}..."
     echo ""
-    bash "$BACKUP_SCRIPT" $mode 2>&1 | sed 's/^/  /' \
-        && _ok "Backup complete" \
-        || _warn "Backup reported errors — check the log"
+    bash "$BACKUP_SCRIPT" $mode 2>&1 | sed 's/^/  /'
+    # setup.sh runs without pipefail, so the pipeline status is the one of sed.
+    if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
+        _warn "Backup reported errors — check the log"
+        return 1
+    fi
+    _ok "Backup complete"
 }
 
 _step_run() {
@@ -47,9 +51,14 @@ _step_run() {
 
     _step "Health check"
     echo ""
-    bash "$STATUS_SCRIPT" 2>&1 | sed 's/^/  /' \
-        && { echo ""; _ok "Health check passed"; } \
-        || { echo ""; _warn "Health check issues above — you can still run the backup"; }
+    bash "$STATUS_SCRIPT" 2>&1 | sed 's/^/  /'
+    local health=${PIPESTATUS[0]}
+    echo ""
+    case $health in
+        0) _ok "Health check passed" ;;
+        2) _warn "Health check passed with warnings — see above" ;;
+        *) _err "Health check found errors above — you can still run the backup" ;;
+    esac
     echo ""
 
     _step "Ready to run"
@@ -65,10 +74,14 @@ _step_run() {
 
     case "$choice" in
         1)
-            _run_backup "--dry-run"
-            echo ""
-            _ok "Dry run complete — check output above"
-            if _ask_yn "Run full backup now?"; then
+            local full_default="y"
+            if _run_backup "--dry-run"; then
+                echo ""
+                _ok "Dry run complete — check output above"
+            else
+                full_default="n"
+            fi
+            if _ask_yn "Run full backup now?" "$full_default"; then
                 _run_backup ""
             fi
             ;;
