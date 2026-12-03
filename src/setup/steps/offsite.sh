@@ -95,7 +95,7 @@ _offsite_configure_encryption() {
 
     if ! _ask_yn "Enable encryption? (strongly recommended)" "y"; then
         if _cfg_set "RCLONE_ENCRYPTION_PASSWORD" ""; then
-            _warn "Encryption disabled — your cloud provider can read your backup data"
+            _warn "Encryption disabled: your cloud provider can read your backup data"
         else
             _err "RCLONE_ENCRYPTION_PASSWORD was NOT changed. Edit it in $CONFIG by hand."
         fi

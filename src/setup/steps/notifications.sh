@@ -51,7 +51,7 @@ _step_notifications() {
                     fi
                     if _ask_yn "Save the webhook URL anyway?" "n"; then
                         if _cfg_set "DISCORD_WEBHOOK" "$webhook"; then
-                            _ok "Discord webhook saved (test failed — verify manually)"
+                            _ok "Discord webhook saved (test failed: verify manually)"
                         else
                             _err "DISCORD_WEBHOOK was NOT saved. Edit it in $CONFIG by hand."
                         fi

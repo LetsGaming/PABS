@@ -404,7 +404,7 @@ while read -r entry_label entry_host _; do
 done < <(_cfg_vm_agents)
 
 if [[ -n "$REGISTERED_LABEL" ]]; then
-    log "  ✓ $HOST_PART is already in VM_AGENTS as \"$REGISTERED_LABEL\" — entry left unchanged"
+    log "  ✓ $HOST_PART is already in VM_AGENTS as \"$REGISTERED_LABEL\"; entry left unchanged"
     LABEL="$REGISTERED_LABEL"
 elif [[ -n "$LABEL_HOST" ]]; then
     log "ERROR: label \"$LABEL\" already belongs to $LABEL_HOST. The agent is deployed but NOT registered."

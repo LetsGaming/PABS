@@ -13,7 +13,7 @@ _usb_luks_format() {
     _info "Creating LUKS2 container on $format_dev..."
     # Not piped through sed: without pipefail that would hide a failure.
     if ! printf '%s' "$luks_pw" | cryptsetup luksFormat --type luks2 --batch-mode "$format_dev" -; then
-        _err "luksFormat failed — drive may be in an inconsistent state. Check $format_dev."
+        _err "luksFormat failed: drive may be in an inconsistent state. Check $format_dev."
         return 1
     fi
 
@@ -37,7 +37,7 @@ _usb_luks_format() {
 
     # mkfs only on a mapper that this call opened.
     if ! cryptsetup open --key-file "$keyfile" "$format_dev" "$mapper_name"; then
-        _err "Could not open the new container — no filesystem created"
+        _err "Could not open the new container. No filesystem created"
         return 1
     fi
     if mkfs.ext4 -L "$vol_label" -m 0 "/dev/mapper/$mapper_name"; then

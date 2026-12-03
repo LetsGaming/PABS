@@ -27,7 +27,7 @@
 #
 # Usage:
 #   ./backup.sh               — normal backup run
-#   ./backup.sh --dry-run     — preflight, section log and agent SSH check, no writes
+#   ./backup.sh --dry-run     : preflight, section log and agent SSH check, no writes
 #   (schedule with cron: 0 3 * * 0 /path/to/pabs/backup.sh)
 # =============================================================================
 

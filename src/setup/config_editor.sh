@@ -4,7 +4,7 @@
 #
 # Sourced by setup.sh and install-agent.sh. All functions operate on the
 # $CONFIG path exported by the caller.
-# Nothing here produces user-visible output — callers handle that, and they
+# Nothing here produces user-visible output: callers handle that, and they
 # must check the return status of every write.
 #
 # Functions:
