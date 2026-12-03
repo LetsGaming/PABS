@@ -1099,6 +1099,41 @@ _source_offsite() {
     [ "$(remote_days)" = "01 03 04 " ]
 }
 
+@test "_offsite_make_room: frees room for the upload and keeps the last complete archive" {
+    _source_offsite
+    remote_archive 01 2
+    remote_archive 02 2
+    echo "2025-01-01_03-00-00.tar.zst" > "$BACKUP_ROOT/.offsite-last-complete"
+    RCLONE_MAX_STORAGE_GB=4
+
+    _offsite_make_room remote:pabs $(( 2 * 1073741824 ))
+
+    [ "$(remote_days)" = "01 " ]
+}
+
+@test "_offsite_make_room: keeps the newest archive while no complete one is recorded" {
+    _source_offsite
+    remote_archive 01 2
+    remote_archive 02 2
+    RCLONE_MAX_STORAGE_GB=4
+
+    _offsite_make_room remote:pabs $(( 3 * 1073741824 ))
+
+    [ "$(remote_days)" = "02 " ]
+}
+
+@test "_offsite_make_room: removes nothing while the upload fits, or without a cap" {
+    _source_offsite
+    remote_archive 01 1
+    remote_archive 02 1
+    RCLONE_MAX_STORAGE_GB=4
+    _offsite_make_room remote:pabs 1073741824
+    RCLONE_MAX_STORAGE_GB=0
+    _offsite_make_room remote:pabs $(( 9 * 1073741824 ))
+
+    [ "$(remote_days)" = "01 02 " ]
+}
+
 @test "offsite_sync: remembers the upload of a complete backup, not of an incomplete one" {
     _source_offsite
     RCLONE_REMOTE=remote:pabs

@@ -218,6 +218,50 @@ _offsite_prune() {
 }
 
 # ---------------------------------------------------------------------------
+# _offsite_make_room REMOTE_ROOT NEW_BYTES
+# Pruning follows a successful upload, so a remote with no room left for the new
+# archive would refuse every later run. Frees room first and keeps the last
+# complete archive, or the newest one while none is recorded.
+# ---------------------------------------------------------------------------
+_offsite_make_room() {
+    local remote_root="$1" new_bytes="$2"
+    local max_gb="${RCLONE_MAX_STORAGE_GB:-0}"
+    local keep_min="${RCLONE_KEEP_MIN:-1}"
+    [[ $max_gb -gt 0 ]] || return 0
+
+    local -a names=() sizes=()
+    local line used=0
+    while IFS= read -r line; do
+        sizes+=("${line%% *}")
+        names+=("${line#* }")
+        used=$(( used + ${line%% *} ))
+    done < <(_offsite_file_sizes "$remote_root")
+
+    local count=${#names[@]}
+    [[ $count -gt 0 ]] || return 0
+    local cap=$(( 10#$max_gb * 1073741824 ))
+    (( used + new_bytes > cap )) || return 0
+
+    local keeper="${names[$(( count - 1 ))]}"
+    if [[ -f "$BACKUP_ROOT/.offsite-last-complete" ]]; then
+        keeper=$(< "$BACKUP_ROOT/.offsite-last-complete")
+    fi
+
+    local i survivors=$count
+    for (( i = 0; i < count; i++ )); do
+        (( used + new_bytes > cap && survivors > keep_min )) || break
+        [[ "${names[$i]}" != "$keeper" ]] || continue
+        log "  Offsite: removing ${names[$i]} to make room for the upload"
+        if rclone deletefile "${remote_root}/${names[$i]}" 2>>"$LOG"; then
+            used=$(( used - sizes[i] ))
+            survivors=$(( survivors - 1 ))
+        else
+            log_warn "Offsite: failed to remove ${names[$i]}"
+        fi
+    done
+}
+
+# ---------------------------------------------------------------------------
 # _offsite_write_archive MODE FILE
 # Writes the archive on stdin to FILE, encrypted as MODE says.
 # ---------------------------------------------------------------------------
@@ -337,6 +381,8 @@ offsite_sync() {
     local dest="${RCLONE_REMOTE%/}/${upload_name}"
     # shellcheck disable=SC2206  # intentional: split RCLONE_EXTRA_OPTS into separate flags
     local -a extra_opts=($RCLONE_EXTRA_OPTS)
+
+    _offsite_make_room "${RCLONE_REMOTE%/}" "$(( $(wc -c < "$upload_file") ))"
 
     log "  Uploading ${upload_name} to ${RCLONE_REMOTE}..."
     if rclone copyto "$upload_file" "$dest" \
