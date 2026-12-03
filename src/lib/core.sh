@@ -95,13 +95,14 @@ if len(text) > 2000:
     text = text[:1980] + " [truncated]"
 print(json.dumps({"content": text, "allowed_mentions": {"parse": []}}))' \
             "$full_msg")
+        # The URL is a secret, so it goes in over stdin and not as an argument.
         # Delivery is best-effort and never fails the backup, but a permanently
         # broken webhook should be discoverable — record the outcome in the log.
         if curl -s --fail -X POST \
              -H "Content-Type: application/json" \
              -d "$json" \
              --max-time 10 \
-             "$DISCORD_WEBHOOK" >/dev/null 2>&1; then
+             --config - >/dev/null 2>&1 <<< "url = \"$DISCORD_WEBHOOK\""; then
             : # delivered
         else
             echo "[$(date '+%Y-%m-%d %H:%M:%S')] (notify) Discord webhook delivery failed (non-fatal)" >> "$LOG" 2>/dev/null || true

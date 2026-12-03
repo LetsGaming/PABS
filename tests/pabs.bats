@@ -2453,3 +2453,34 @@ assert d["allowed_mentions"] == {"parse": []}' "$(grep '^{' "$CURL_ARGS")"
 
     grep -q 'Discord webhook delivery failed' "$LOG"
 }
+
+@test "dispatch_alert: the webhook URL is not a curl argument" {
+    _source_core
+    _record_curl
+    python3() { echo '{}'; }
+    DISCORD_WEBHOOK="https://example.invalid/hook/s3cret"
+
+    dispatch_alert "message"
+
+    ! grep -q s3cret "$CURL_ARGS"
+    [ "$(cat "$CURL_STDIN")" = 'url = "https://example.invalid/hook/s3cret"' ]
+}
+
+@test "wizard: the webhook test message keeps the URL out of the arguments" {
+    CONFIG="$BATS_TEST_TMPDIR/config.sh"
+    cp "$PABS_DIR/config.template.sh" "$CONFIG"
+    source "$PABS_DIR/src/setup/ui.sh"
+    source "$PABS_DIR/src/setup/config_editor.sh"
+    source "$PABS_DIR/src/setup/steps/notifications.sh"
+    JUMP_STEP=""
+    AUTO_YES=false
+    export CURL_ARGS="$BATS_TEST_TMPDIR/curl-args" CURL_STDIN="$BATS_TEST_TMPDIR/curl-stdin"
+    curl() { printf '%s\n' "$@" > "$CURL_ARGS"; cat > "$CURL_STDIN"; printf 204; }
+    command() { [[ "$1" != -v ]] || return 1; builtin command "$@"; }
+
+    run _step_notifications <<< $'y\nhttps://example.invalid/hook/s3cret'
+
+    ! grep -q s3cret "$CURL_ARGS"
+    grep -q s3cret "$CURL_STDIN"
+    [ "$(_cfg_get DISCORD_WEBHOOK)" = "https://example.invalid/hook/s3cret" ]
+}

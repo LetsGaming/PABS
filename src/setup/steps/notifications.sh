@@ -34,7 +34,7 @@ _step_notifications() {
                 http_code=$(curl -s -o /dev/null -w "%{http_code}" \
                     -H "Content-Type: application/json" \
                     -d '{"content":"✅ PABS setup test — Discord notifications working!"}' \
-                    "$webhook" 2>/dev/null || echo "000")
+                    --config - 2>/dev/null <<< "url = \"$webhook\"" || echo "000")
                 if [[ "$http_code" == "204" ]]; then
                     _ok "Test message sent successfully — check your Discord channel"
                     if _cfg_set "DISCORD_WEBHOOK" "$webhook"; then
