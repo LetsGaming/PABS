@@ -218,6 +218,38 @@ _offsite_prune() {
 }
 
 # ---------------------------------------------------------------------------
+# _offsite_write_archive MODE FILE
+# Writes the archive on stdin to FILE, encrypted as MODE says.
+# ---------------------------------------------------------------------------
+_offsite_write_archive() {
+    case "$1" in
+        gpg-key)
+            # --trust-model always: no interactive trust prompt. The recipient
+            # public key has to be in root's keyring (gpg --import).
+            gpg --batch --yes \
+                --trust-model always \
+                --recipient "$RCLONE_ENCRYPTION_RECIPIENT" \
+                --cipher-algo AES256 \
+                --encrypt \
+                --output "$2"
+            ;;
+        symmetric)
+            # stdin carries the archive. echo, because the bytes gpg reads must
+            # stay the same for archives and passphrases that already exist.
+            gpg --batch --yes \
+                --passphrase-fd 3 \
+                --symmetric \
+                --cipher-algo AES256 \
+                --output "$2" \
+                3< <(echo "$RCLONE_ENCRYPTION_PASSWORD")
+            ;;
+        *)
+            cat > "$2"
+            ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
 # offsite_sync — public entry point
 # ---------------------------------------------------------------------------
 offsite_sync() {
@@ -267,68 +299,42 @@ offsite_sync() {
     # core.sh guarantees no concurrent PABS run owns these files.
     find "$offsite_tmp_root" -maxdepth 1 -type f -name 'pabs-offsite-*.tar.zst*' -delete 2>/dev/null || true
 
-    local archive_name="${DATE}.tar.zst"
-    local archive_tmp="${offsite_tmp_root}/pabs-offsite-${DATE}.tar.zst"
-    local upload_file="$archive_tmp"
-    local upload_name="$archive_name"
+    local upload_name="${DATE}.tar.zst"
+    [[ "$enc_method" == "none" ]] || upload_name+=".gpg"
+    local upload_file="${offsite_tmp_root}/pabs-offsite-${upload_name}"
 
-    log "  Compressing backup to archive..."
-    if ! tar -C "$(dirname "$FINAL_DIR")" \
-             --use-compress-program="zstd -3 -T0" \
-             -cf "$archive_tmp" \
-             "$(basename "$FINAL_DIR")" 2>>"$LOG"; then
-        log_err "Offsite: failed to create archive — skipping upload"
-        rm -f "$archive_tmp"
+    # The archive is at most about as large as the backup itself, as most of a
+    # backup is compressed already.
+    local size_kb free_kb needed_kb
+    size_kb=$(du -sk "$FINAL_DIR" 2>/dev/null | cut -f1) || size_kb=""
+    free_kb=$(df -Pk "$offsite_tmp_root" 2>/dev/null | awk 'NR==2{print $4}') || free_kb=""
+    [[ "$size_kb" =~ ^[0-9]+$ ]] || size_kb=0
+    [[ "$free_kb" =~ ^[0-9]+$ ]] || free_kb=0
+    needed_kb=$(( size_kb + size_kb / 100 + 1024 ))
+    if (( free_kb < needed_kb )); then
+        local space="not enough space in $offsite_tmp_root for the archive ($(( needed_kb / 1024 ))MB needed, $(( free_kb / 1024 ))MB free)"
+        log_err "Offsite: $space. Upload skipped."
+        dispatch_alert "Offsite upload $DATE SKIPPED: $space. The USB backup is intact."
+        return 0
+    fi
+
+    # One stream into one file: a plain copy of the archive never lies on disk
+    # next to the encrypted one.
+    log "  Writing the archive..."
+    if ! (
+        set -o pipefail
+        tar -C "$(dirname "$FINAL_DIR")" -cf - "$(basename "$FINAL_DIR")" \
+            | zstd -3 -T0 -q -c \
+            | _offsite_write_archive "$enc_method" "$upload_file"
+    ) 2>>"$LOG"; then
+        log_err "Offsite: failed to create the archive — skipping upload"
+        rm -f "$upload_file"
         return 0
     fi
 
     local size_mb
-    size_mb=$(du -sm "$archive_tmp" 2>/dev/null | cut -f1)
+    size_mb=$(du -sm "$upload_file" 2>/dev/null | cut -f1)
     log "  Archive ready: ${size_mb}MB"
-
-    # --- Optionally encrypt with GPG ----------------------------------------
-    if [[ "$encrypted" == "true" ]]; then
-        local enc_tmp="${archive_tmp}.gpg"
-        local enc_ok="false"
-        if [[ "$enc_method" == "gpg-key" ]]; then
-            # Asymmetric: encrypt to a recipient public key. --trust-model
-            # always avoids interactive trust prompts in batch mode; the
-            # recipient key must already be in root's GPG keyring (import it
-            # once with: gpg --import recipient.pub).
-            log "  Encrypting archive to GPG key: $RCLONE_ENCRYPTION_RECIPIENT ..."
-            if gpg --batch --yes \
-                    --trust-model always \
-                    --recipient "$RCLONE_ENCRYPTION_RECIPIENT" \
-                    --cipher-algo AES256 \
-                    --encrypt \
-                    --output "$enc_tmp" \
-                    "$archive_tmp" 2>>"$LOG"; then
-                enc_ok="true"
-            fi
-        else
-            # Symmetric: AES-256 with a passphrase.
-            log "  Encrypting archive (symmetric AES-256)..."
-            if echo "$RCLONE_ENCRYPTION_PASSWORD" | gpg --batch --yes \
-                    --passphrase-fd 0 \
-                    --symmetric \
-                    --cipher-algo AES256 \
-                    --output "$enc_tmp" \
-                    "$archive_tmp" 2>>"$LOG"; then
-                enc_ok="true"
-            fi
-        fi
-
-        if [[ "$enc_ok" == "true" ]]; then
-            rm -f "$archive_tmp"
-            upload_file="$enc_tmp"
-            upload_name="${archive_name}.gpg"
-            log "  Encryption complete"
-        else
-            log_err "Offsite: gpg encryption failed — skipping upload"
-            rm -f "$archive_tmp" "$enc_tmp"
-            return 0
-        fi
-    fi
 
     # --- Upload single file via rclone --------------------------------------
     local dest="${RCLONE_REMOTE%/}/${upload_name}"

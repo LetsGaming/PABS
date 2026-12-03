@@ -1103,7 +1103,8 @@ _source_offsite() {
     RCLONE_REMOTE=remote:pabs
     RCLONE_EXTRA_OPTS=""
     LOCAL_STAGE_BASE="$BATS_TEST_TMPDIR/stage"
-    tar() { local a; for a in "$@"; do [[ "$a" != *.tar.zst ]] || echo x > "$a"; done; }
+    tar() { echo x; }
+    zstd() { cat; }
 
     DATE=2025-01-01_03-00-00
     FINAL_DIR="$BACKUP_ROOT/$DATE"
@@ -1213,7 +1214,8 @@ _source_offsite() {
     RCLONE_EXTRA_OPTS=""
     RCLONE_KEEP_MAX=1
     LOCAL_STAGE_BASE="$BATS_TEST_TMPDIR/stage"
-    tar() { local a; for a in "$@"; do [[ "$a" != *.tar.zst ]] || echo x > "$a"; done; }
+    tar() { echo x; }
+    zstd() { cat; }
     remote_archive 01
 
     local day
@@ -2338,4 +2340,71 @@ _wizard_offsite() {
 
     [ "$(_cfg_get RCLONE_REMOTE)" = "gdrive:proxmox-backup" ]
     [ "$(_cfg_get RCLONE_ENCRYPTION_PASSWORD)" = "same" ]
+}
+
+# ---------------------------------------------------------------------------
+# Offsite archive stream
+# ---------------------------------------------------------------------------
+
+# offsite_sync with the real gpg and tar. The upload lands in $UPLOADED, and
+# $LEFT lists the scratch directory at upload time.
+_offsite_encrypted_run() {
+    _offsite_run
+    export GNUPGHOME="$BATS_TEST_TMPDIR/gpg"
+    mkdir "$GNUPGHOME"
+    chmod 700 "$GNUPGHOME" 2>/dev/null || true
+    UPLOADED="$BATS_TEST_TMPDIR/uploaded"
+    LEFT="$BATS_TEST_TMPDIR/left"
+    RCLONE_ENCRYPTION_PASSWORD=' p@ss $HOME `id` \n "q" '
+    zstd() { cat; }
+    rclone() {
+        [[ "$1" == copyto ]] || return 0
+        cp "$2" "$UPLOADED"
+        ls -A "$LOCAL_STAGE_BASE" > "$LEFT"
+    }
+}
+
+@test "offsite_sync: streams an archive the documented gpg command can read" {
+    command -v gpg >/dev/null || skip "needs gpg"
+    _offsite_encrypted_run
+
+    offsite_sync 3>&-
+
+    [ "$(cat "$LEFT")" = "pabs-offsite-$DATE.tar.zst.gpg" ]
+    echo "$RCLONE_ENCRYPTION_PASSWORD" \
+        | gpg --batch --quiet --passphrase-fd 0 -d "$UPLOADED" 3>&- > "$BATS_TEST_TMPDIR/plain.tar"
+    tar -tf "$BATS_TEST_TMPDIR/plain.tar" | grep -qx "$DATE/data"
+    gpgconf --kill gpg-agent 2>/dev/null || true
+}
+
+@test "offsite_sync: gpg gets the same passphrase bytes as before" {
+    _offsite_encrypted_run
+    gpg() { cat <&3 > "$BATS_TEST_TMPDIR/key"; cat > "${*: -1}"; }
+
+    offsite_sync
+
+    cmp "$BATS_TEST_TMPDIR/key" <(echo "$RCLONE_ENCRYPTION_PASSWORD")
+}
+
+@test "offsite_sync: a failing tar uploads nothing" {
+    _offsite_run
+    zstd() { cat; }
+    tar() { return 2; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ -z "$(ls -A "$REMOTE")" ]
+    [ -z "$(ls -A "$LOCAL_STAGE_BASE")" ]
+    grep -q 'ERR: Offsite: failed to create the archive' "$BATS_TEST_TMPDIR/out"
+}
+
+@test "offsite_sync: skips the upload when the archive does not fit" {
+    _offsite_run
+    zstd() { cat; }
+    df() { printf 'h\nfs 1 1 10 1%% /\n'; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ -z "$(ls -A "$REMOTE")" ]
+    grep -q 'ERR: Offsite: not enough space' "$BATS_TEST_TMPDIR/out"
 }
