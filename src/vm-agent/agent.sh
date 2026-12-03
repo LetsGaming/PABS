@@ -97,6 +97,16 @@ trap 'exit 130' INT
 trap 'exit 141' PIPE
 trap 'exit 143' TERM
 
+# Bundles and staging folders of runs that were killed before their cleanup.
+# find removes a link itself, never what it points to.
+remove_stale_leftovers() {
+    local dir
+    for dir in ${PABS_LEFTOVER_DIRS:-/tmp /var/tmp} "$@"; do
+        [[ -d "$dir" ]] || continue
+        find "$dir/" -maxdepth 1 \( -name 'pabs-bundle-*' -o -name 'pabs-agent-??????' \)             -mmin +1440 -exec rm -rf {} \; 2>/dev/null || true
+    done
+}
+
 # -----------------------------------------------------------------------------
 # STAGING HELPERS  (used by all type handlers)
 # -----------------------------------------------------------------------------
@@ -505,6 +515,7 @@ main() {
     if [[ "$stage_base" != "/tmp" ]]; then
         output_path="$stage_base/$(basename "$output_path")"
     fi
+    remove_stale_leftovers "$stage_base"
     STAGE_DIR=$(mktemp -d "$stage_base/pabs-agent-XXXXXX")
 
     load_type_handler "$vm_type"

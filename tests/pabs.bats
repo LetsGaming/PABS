@@ -1976,3 +1976,24 @@ _agent_child() {
         [ "$(cat "$BATS_TEST_TMPDIR/docker-calls")" = $'stop\nstart' ]
     done
 }
+
+@test "agent: removes bundles and staging folders older than a day, never a link target" {
+    need_symlinks
+    _extra_paths_agent
+    echo keep > "$BATS_TEST_TMPDIR/snapshot.tar"
+    echo old > "$AGENT_BASE/pabs-bundle-vm-old.tar.zst"
+    echo new > "$AGENT_BASE/pabs-bundle-vm-new.tar.zst"
+    mkdir "$AGENT_BASE/pabs-agent-Ab12Cd"
+    ln -s "$BATS_TEST_TMPDIR/snapshot.tar" "$AGENT_BASE/pabs-bundle-vm-old.tar"
+    touch -d '2 days ago' "$AGENT_BASE/pabs-bundle-vm-old.tar.zst" "$AGENT_BASE/pabs-agent-Ab12Cd"
+    touch -h -d '2 days ago' "$AGENT_BASE/pabs-bundle-vm-old.tar"
+
+    run_agent
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$AGENT_BASE/pabs-bundle-vm-old.tar.zst" ]
+    [ ! -e "$AGENT_BASE/pabs-agent-Ab12Cd" ]
+    [ ! -L "$AGENT_BASE/pabs-bundle-vm-old.tar" ]
+    [ -e "$AGENT_BASE/pabs-bundle-vm-new.tar.zst" ]
+    [ "$(cat "$BATS_TEST_TMPDIR/snapshot.tar")" = keep ]
+}
