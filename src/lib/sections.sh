@@ -137,8 +137,10 @@ section_vm_ct_definitions() {
 
     log "  VMs: $vm_count  CTs: $ct_count"
 
-    backup_path "/etc/pve/qemu-server" "Raw VM qemu-server configs"
-    backup_path "/etc/pve/lxc"         "Raw CT lxc configs"
+    # Both are links into nodes/<hostname>/. The trailing slash makes rsync copy
+    # the content instead of the link.
+    backup_path "/etc/pve/qemu-server/" "Raw VM qemu-server configs"
+    backup_path "/etc/pve/lxc/"         "Raw CT lxc configs"
 }
 
 # -----------------------------------------------------------------------------

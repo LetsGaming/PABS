@@ -172,13 +172,13 @@ if [[ -z "\$ONLY_SECTION" || "\$ONLY_SECTION" == "vms" ]]; then
 
     if confirm "Copy raw VM configs to /etc/pve/qemu-server/?"; then
         [[ -d "\$BACKUP_DIR/etc/pve/qemu-server" ]] \
-            && run rsync -a "\$BACKUP_DIR/etc/pve/qemu-server/" /etc/pve/qemu-server/ \
+            && run rsync -r "\$BACKUP_DIR/etc/pve/qemu-server/" /etc/pve/qemu-server/ \
             || log "⚠  No raw VM configs in backup."
     fi
 
     if confirm "Copy raw CT configs to /etc/pve/lxc/?"; then
         [[ -d "\$BACKUP_DIR/etc/pve/lxc" ]] \
-            && run rsync -a "\$BACKUP_DIR/etc/pve/lxc/" /etc/pve/lxc/ \
+            && run rsync -r "\$BACKUP_DIR/etc/pve/lxc/" /etc/pve/lxc/ \
             || log "⚠  No raw CT configs in backup."
     fi
 fi
@@ -205,7 +205,7 @@ if [[ -z "\$ONLY_SECTION" || "\$ONLY_SECTION" == "firewall" ]]; then
     if confirm "Restore firewall rules?"; then
         [[ -f "\$BACKUP_DIR/etc/nftables.conf" ]] && run cp "\$BACKUP_DIR/etc/nftables.conf" /etc/nftables.conf
         [[ -d "\$BACKUP_DIR/etc/iptables" ]]      && run rsync -a "\$BACKUP_DIR/etc/iptables/" /etc/iptables/
-        [[ -d "\$BACKUP_DIR/etc/pve/firewall" ]]  && run rsync -a "\$BACKUP_DIR/etc/pve/firewall/" /etc/pve/firewall/
+        [[ -d "\$BACKUP_DIR/etc/pve/firewall" ]]  && run rsync -r "\$BACKUP_DIR/etc/pve/firewall/" /etc/pve/firewall/
         log "✓ Firewall rules restored. Reload with: nft -f /etc/nftables.conf"
     fi
 fi

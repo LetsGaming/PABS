@@ -2080,3 +2080,50 @@ _agent_child() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"errors=1"* ]]
 }
+
+# ---------------------------------------------------------------------------
+# Raw VM and CT configs
+# ---------------------------------------------------------------------------
+
+@test "section_vm_ct_definitions: copies what the pmxcfs links point to, not the links" {
+    strict_run "
+        source '$PABS_DIR/src/lib/sections.sh'
+        log() { :; }; log_warn() { :; }; log_err() { :; }
+        have_command() { return 0; }
+        backup_path() { echo \"PATH \$1\"; }
+        qm() { :; }; pct() { :; }
+        STAGE_DIR='$BATS_TEST_TMPDIR/stage'
+        section_vm_ct_definitions"
+
+    [ "$status" -eq 0 ]
+    grep -qx 'PATH /etc/pve/qemu-server/' <<< "$output"
+    grep -qx 'PATH /etc/pve/lxc/' <<< "$output"
+}
+
+# Writes the restore script of a backup in $BACKUP, without its root check.
+_make_restore_script() {
+    export BACKUP="$BATS_TEST_TMPDIR/backup"
+    mkdir -p "$BACKUP/etc"
+    hostname > "$BACKUP/etc/hostname"
+    stub_logger
+    SCRIPT_VERSION=test; FINAL_DIR="$BACKUP"
+    source "$PABS_DIR/src/helpers/output.sh"
+    generate_restore_script
+    sed -i 's/^\[\[ \$EUID -eq 0 \]\] ||.*$/:/' "$BACKUP/proxmox-restore.sh"
+}
+
+restore_script() { run bash "$BACKUP/proxmox-restore.sh" "$@"; }
+
+@test "restore script: writes into /etc/pve without ownership, modes or times" {
+    _make_restore_script
+    mkdir -p "$BACKUP/etc/pve/qemu-server" "$BACKUP/etc/pve/lxc" "$BACKUP/etc/pve/firewall"
+
+    local section
+    for section in vms firewall; do
+        restore_script --dry-run --section "$section"
+
+        [ "$status" -eq 0 ]
+        grep -q 'DRY-RUN] rsync -r .* /etc/pve/' <<< "$output"
+        ! grep -q 'DRY-RUN] rsync -a .* /etc/pve/' <<< "$output"
+    done
+}
