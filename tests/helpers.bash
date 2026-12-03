@@ -339,7 +339,7 @@ HAOS_BACKUP_DIR='$HA_BACKUP'"
     ha() {
         case " $* " in
             *" backup new "*)  echo '{"slug":"abc123"}' ;;
-            *" backup list "*) echo '{"slug":"abc123","name":"pabs-auto-x"}' ;;
+            *" backup list "*) echo '{"slug":"abc123","name":"pabs-auto-x","date":"2026-01-01T03:00:00+00:00"}' ;;
             *)                 echo '{"version":"1"}' ;;
         esac
     }

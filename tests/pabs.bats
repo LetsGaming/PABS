@@ -1924,7 +1924,7 @@ _agent_child() {
             HAOS_KEEP_ON_HOST=$keep
             _ha() {
                 if [[ \"\$2\" == list ]]; then
-                    echo '[{\"slug\":\"old1\",\"name\":\"pabs-auto-1\"},{\"slug\":\"old2\",\"name\":\"pabs-auto-2\"},{\"slug\":\"new\",\"name\":\"pabs-auto-3\"},{\"slug\":\"mine\",\"name\":\"manual\"}]'
+                    echo '[{\"slug\":\"old2\",\"name\":\"pabs-auto-2\",\"date\":\"2026-02-01T03:00:00+00:00\"},{\"slug\":\"new\",\"name\":\"pabs-auto-3\",\"date\":\"2026-03-01T03:00:00+00:00\"},{\"slug\":\"mine\",\"name\":\"manual\",\"date\":\"2025-01-01T03:00:00+00:00\"},{\"slug\":\"old1\",\"name\":\"pabs-auto-1\",\"date\":\"2026-01-01T03:00:00+00:00\"}]'
                 else
                     echo \"\$3\" >> '$BATS_TEST_TMPDIR/removed-$keep'
                 fi
@@ -2521,4 +2521,56 @@ _mail_sandbox() {
     offsite_sync > "$BATS_TEST_TMPDIR/out"
 
     grep -qx 'LOG:   Encryption: none' "$BATS_TEST_TMPDIR/out"
+}
+
+# ---------------------------------------------------------------------------
+# Home Assistant pruning order
+# ---------------------------------------------------------------------------
+
+# Prunes with HAOS_KEEP_ON_HOST=$1 against a list that holds $2, and records
+# the removed slugs in $REMOVED.
+_haos_prune() {
+    REMOVED="$BATS_TEST_TMPDIR/removed"
+    : > "$REMOVED"
+    printf '%s\n' "$2" > "$BATS_TEST_TMPDIR/list.json"
+    strict_run "$(_handler_child haos)
+        HAOS_KEEP_ON_HOST=$1
+        _ha() {
+            if [[ \"\$2\" == list ]]; then cat '$BATS_TEST_TMPDIR/list.json'
+            else echo \"\$3\" >> '$REMOVED'; fi
+        }
+        _prune_old_host_backups cur"
+}
+
+# _ha_entry SLUG NAME DATE
+_ha_entry() { printf '{"slug":"%s","name":"%s","date":"%s","type":"full"}' "$@"; }
+
+@test "haos _prune_old_host_backups: removes by date, whatever the list order" {
+    local list
+    list='{"result":"ok","data":{"backups":['
+    list+="$(_ha_entry mid pabs-auto-b 2026-11-08T03:00:00+00:00),"
+    list+="$(_ha_entry cur pabs-auto-d 2026-12-02T15:28:37.266809+00:00),"
+    list+="$(_ha_entry newer pabs-auto-c 2026-11-29T03:00:00.5+00:00),"
+    list+="$(_ha_entry other manual-pabs-auto 2020-01-01T00:00:00+00:00),"
+    list+="$(_ha_entry oldest pabs-auto-a 2026-11-01T03:00:00.123456+00:00)]}}"
+
+    _haos_prune 2 "$list"
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$REMOVED")" = $'oldest\nmid' ]
+}
+
+@test "haos _prune_old_host_backups: never removes the snapshot of this run" {
+    _haos_prune 0 "[$(_ha_entry cur pabs-auto-a 2020-01-01T00:00:00+00:00),$(_ha_entry later pabs-auto-b 2026-01-01T00:00:00+00:00)]"
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$REMOVED")" = later ]
+}
+
+@test "haos _prune_old_host_backups: an unknown list format prunes nothing and says so" {
+    _haos_prune 1 '[{"slug":"a","date":"2026-01-01T00:00:00+00:00","name":"pabs-auto-a"}]'
+
+    [ "$status" -eq 0 ]
+    [ ! -s "$REMOVED" ]
+    [[ "$output" == *"NOTICE HA snapshots NOT pruned"* ]]
 }

@@ -206,15 +206,25 @@ _prune_old_host_backups() {
         return 0
     fi
 
-    # Collect pabs-* backup slugs sorted oldest-first, no python3 needed.
-    # Extract "slug":"X","name":"Y" pairs, filter by backup name prefix,
-    # then drop the newest keep_older entries (keep them, delete the rest).
-    local all_slugs old_slugs total
-    all_slugs=$(echo "$list_json" \
-        | grep -o '"slug":"[^"]*","name":"[^"]*"' \
-        | grep -F "\"name\":\"${HAOS_BACKUP_NAME}" \
-        | grep -o '"slug":"[^"]*"' \
-        | sed 's/"slug":"//;s/"//g' \
+    # The list is not ordered by date. Each entry holds "slug", "name" and "date"
+    # next to each other, and the dates are ISO 8601 in UTC, so they sort as
+    # text. No python or jq in this shell.
+    local entries all_slugs old_slugs total
+    entries=$(echo "$list_json" \
+        | grep -o '"slug":"[^"]*","name":"[^"]*","date":"[^"]*"' \
+        | grep -F "\",\"name\":\"${HAOS_BACKUP_NAME}") || true
+
+    if [[ -z "$entries" && "$list_json" == *"\"name\":\"${HAOS_BACKUP_NAME}"* ]]; then
+        log_warn "  Unknown format of the backup list, nothing pruned"
+        notify_host "HA snapshots NOT pruned: unknown format of 'ha backup list'. They pile up on Home Assistant."
+        return 0
+    fi
+
+    # Oldest first, without the snapshot of this run.
+    all_slugs=$(echo "$entries" \
+        | sed -n 's/^"slug":"\([^"]*\)".*"date":"\([^"]*\)"$/\2 \1/p' \
+        | LC_ALL=C sort \
+        | sed 's/^[^ ]* //' \
         | grep -vxF "$current") || true
 
     if [ -z "$all_slugs" ]; then
