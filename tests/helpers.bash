@@ -3,6 +3,11 @@
 PABS_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
 export PABS_DIR
 
+# The suite also runs as root: nothing may fall through to a system path.
+setup() {
+    export PABS_FALLBACK_LOG="$BATS_TEST_TMPDIR/pabs-fallback.log"
+}
+
 # Logger replacements for tests that source a single lib.
 stub_logger() {
     WARNINGS=0; ERRORS=0
@@ -266,7 +271,8 @@ make_agent_link() {
             *--bundle-output*) cat "$AGENT_OUT"; return "${AGENT_RC:-0}" ;;
             exit) ;;
             "command -v rsync"*) [[ -z "${GUEST_NO_RSYNC:-}" ]] ;;
-            *) bash -c "$cmd" ;;
+            # The cleanup on the guest searches /tmp and /var/tmp.
+            *) bash -c "${cmd//\/tmp \/var\/tmp/$REMOTE_TMP}" ;;
         esac
     }
     rsync() {

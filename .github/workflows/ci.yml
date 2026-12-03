@@ -24,3 +24,7 @@ jobs:
 
       - name: Run BATS test suite
         run: bats tests/pabs.bats
+
+      # Tests of paths that need root are skipped in the step above.
+      - name: Run BATS test suite as root
+        run: sudo bats tests/pabs.bats
