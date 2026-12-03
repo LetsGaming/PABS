@@ -95,6 +95,11 @@ section_vm_ct_definitions() {
     # to preserve. Absence is treated as an error, not a skip.
     local vm_count=0
     if have_command qm "per-VM config exports (qm config) NOT backed up"; then
+        local vm_list
+        if ! vm_list=$(qm list 2>>"${LOG:-/dev/null}"); then
+            log_err "VM definitions NOT exported: qm list failed"
+            RUN_NOTICES+=("VM config exports NOT backed up: qm list failed")
+        fi
         while IFS= read -r vmid; do
             [[ -z "$vmid" ]] && continue
             if qm config "$vmid" > "$vm_dest/vms/vm-${vmid}.conf" 2>>"$LOG"; then
@@ -103,7 +108,7 @@ section_vm_ct_definitions() {
             else
                 log_warn "Could not export config for VM $vmid"
             fi
-        done < <(qm list 2>/dev/null | awk 'NR>1{print $1}')
+        done < <(awk 'NR>1{print $1}' <<< "$vm_list")
     else
         log_err "VM definitions NOT exported — qm unavailable"
         RUN_NOTICES+=("VM config exports NOT backed up — qm not found in PATH")
@@ -111,6 +116,11 @@ section_vm_ct_definitions() {
 
     local ct_count=0
     if have_command pct "per-CT config exports (pct config) NOT backed up"; then
+        local ct_list
+        if ! ct_list=$(pct list 2>>"${LOG:-/dev/null}"); then
+            log_err "CT definitions NOT exported: pct list failed"
+            RUN_NOTICES+=("CT config exports NOT backed up: pct list failed")
+        fi
         while IFS= read -r ctid; do
             [[ -z "$ctid" ]] && continue
             if pct config "$ctid" > "$vm_dest/containers/ct-${ctid}.conf" 2>>"$LOG"; then
@@ -119,7 +129,7 @@ section_vm_ct_definitions() {
             else
                 log_warn "Could not export config for CT $ctid"
             fi
-        done < <(pct list 2>/dev/null | awk 'NR>1{print $1}')
+        done < <(awk 'NR>1{print $1}' <<< "$ct_list")
     else
         log_err "CT definitions NOT exported — pct unavailable"
         RUN_NOTICES+=("CT config exports NOT backed up — pct not found in PATH")

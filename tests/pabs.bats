@@ -1828,3 +1828,18 @@ _agent_child() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"errors=1"* ]]
 }
+
+@test "section_vm_ct_definitions: a failing qm or pct list is an error" {
+    strict_run "
+        source '$PABS_DIR/src/lib/sections.sh'
+        ERRORS=0; RUN_NOTICES=()
+        log() { :; }; log_warn() { :; }; log_err() { : \$(( ERRORS++ )); }
+        have_command() { return 0; }; backup_path() { :; }
+        qm() { return 1; }; pct() { return 1; }
+        STAGE_DIR='$BATS_TEST_TMPDIR/stage'
+        section_vm_ct_definitions
+        echo \"errors=\$ERRORS notices=\${#RUN_NOTICES[@]}\""
+
+    [ "$status" -eq 0 ]
+    [ "$output" = "errors=2 notices=2" ]
+}
