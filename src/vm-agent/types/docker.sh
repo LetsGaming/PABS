@@ -375,8 +375,8 @@ _restart_quiesced() {
     if docker start "${_quiesced[@]}" >/dev/null 2>&1; then
         log "  Restarted ${#_quiesced[@]} container(s) after copying '$vol'"
     else
-        log_err "  Failed to restart container(s) for '$vol' — check: docker ps -a"
-        notify_host "docker: container restart FAILED after quiesced copy of volume '$vol' — check the VM (docker ps -a)"
+        log_err "  Failed to restart container(s) for '$vol', check: docker ps -a"
+        notify_host "docker: container restart FAILED after quiesced copy of volume '$vol', check the VM (docker ps -a)"
     fi
     _quiesced=()
 }

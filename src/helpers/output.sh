@@ -506,7 +506,7 @@ chmod +x proxmox-restore.sh
 ```
 
 Run sections in this order (or let the script run all with prompts):
-1. `configs`   — network, hosts, resolv.conf, APT sources
+1. `configs`   : network, hosts, resolv.conf, APT sources
 2. `firewall`
 3. `ssh`
 4. `cron`
