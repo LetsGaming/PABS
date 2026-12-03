@@ -221,9 +221,7 @@ else
         offsite_count=$({ rclone lsf "$RCLONE_REMOTE" --files-only 2>/dev/null \
             | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}\.tar\.zst(\.gpg)?$' \
             || true; } | wc -l)
-        offsite_gb=$(rclone size "$RCLONE_REMOTE" --json 2>/dev/null \
-            | python3 -c "import json,sys; b=json.load(sys.stdin).get('bytes',0); print(round(b/1073741824,2))" \
-            2>/dev/null || echo "?")
+        offsite_gb=$(_offsite_usage_gb "${RCLONE_REMOTE%/}")
         _ok "Remote backups: ${offsite_count} backup(s), ${offsite_gb}GB used"
 
         # Warn if below KEEP_MIN (e.g. fresh setup or after a prune issue)

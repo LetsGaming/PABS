@@ -130,3 +130,49 @@ sandbox_backup() {
         echo bundle > "$dir/vm-agents/$label/bundle.tar.zst"
     done
 }
+
+# Fake offsite remote: one file per object under $REMOTE, whose content is its
+# size in GB. Defines the rclone calls that listing and pruning use.
+stub_rclone() {
+    export REMOTE="$BATS_TEST_TMPDIR/remote"
+    mkdir -p "$REMOTE"
+    python3 --version >/dev/null 2>&1 || python3() { python "$@"; }
+    rclone() {
+        local f total=0
+        case "$1" in
+            lsf)
+                for f in "$REMOTE"/*; do
+                    [[ -e "$f" ]] || continue
+                    if [[ "$*" == *--format* ]]; then
+                        printf '%s;%s\n' "$(( $(cat "$f") * 1073741824 ))" "${f##*/}"
+                    else
+                        printf '%s\n' "${f##*/}"
+                    fi
+                done
+                ;;
+            size)
+                for f in "$REMOTE"/*; do
+                    [[ -e "$f" ]] || continue
+                    total=$(( total + $(cat "$f") * 1073741824 ))
+                done
+                echo "{\"count\":0,\"bytes\":$total}"
+                ;;
+            deletefile) rm -f "$REMOTE/${2##*/}" ;;
+            copyto)     echo 1 > "$REMOTE/${3##*/}" ;;
+        esac
+    }
+    export -f rclone
+}
+
+# remote_archive DAY [GB]: puts an archive dated 2025-01-DAY on the fake remote.
+remote_archive() {
+    echo "${2:-1}" > "$REMOTE/2025-01-${1}_03-00-00.tar.zst"
+}
+
+remote_days() {
+    local f
+    for f in "$REMOTE"/*.tar.zst; do
+        f="${f##*/}"
+        printf '%s ' "${f:8:2}"
+    done
+}

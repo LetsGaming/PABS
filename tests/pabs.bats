@@ -1028,3 +1028,43 @@ _core_child() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"DIE:"* ]]
 }
+
+# ---------------------------------------------------------------------------
+# Offsite pruning
+# ---------------------------------------------------------------------------
+
+_source_offsite() {
+    stub_logger
+    stub_rclone
+    BACKUP_ROOT="$BATS_TEST_TMPDIR/usb/proxmox-backup"
+    LOG="$BATS_TEST_TMPDIR/offsite.log"
+    mkdir -p "$BACKUP_ROOT"
+    RCLONE_KEEP_MIN=1; RCLONE_KEEP_MAX=0; RCLONE_MAX_STORAGE_GB=0
+    dispatch_alert() { echo "ALERT: $*"; }
+    source "$PABS_DIR/src/lib/backups.sh"
+    source "$PABS_DIR/src/lib/offsite.sh"
+}
+
+@test "_offsite_prune: archives the count rule marks also count towards the storage cap" {
+    _source_offsite
+    local day
+    for day in 01 02 03 04 05 06; do remote_archive "$day"; done
+    RCLONE_KEEP_MAX=4
+    RCLONE_MAX_STORAGE_GB=4
+
+    _offsite_prune remote:pabs
+
+    [ "$(remote_days)" = "03 04 05 06 " ]
+}
+
+@test "_offsite_prune: files that are not PABS archives do not count towards the cap" {
+    _source_offsite
+    remote_archive 01
+    remote_archive 02
+    echo 50 > "$REMOTE/holiday-photos.zip"
+    RCLONE_MAX_STORAGE_GB=3
+
+    _offsite_prune remote:pabs
+
+    [ "$(remote_days)" = "01 02 " ]
+}

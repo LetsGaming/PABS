@@ -47,10 +47,8 @@ _offsite_list_backups() {
 # _offsite_usage_bytes REMOTE_ROOT → total bytes used by PABS on the remote
 # ---------------------------------------------------------------------------
 _offsite_usage_bytes() {
-    local remote_root="$1"
-    rclone size "$remote_root" --json 2>/dev/null \
-        | python3 -c "import json,sys; print(json.load(sys.stdin).get('bytes',0))" 2>/dev/null \
-        || echo 0
+    { _offsite_file_sizes "$1" || true; } \
+        | awk '$1 ~ /^[0-9]+$/ { total += $1 } END { printf "%.0f\n", total }'
 }
 
 # ---------------------------------------------------------------------------
@@ -59,7 +57,11 @@ _offsite_usage_bytes() {
 _offsite_usage_gb() {
     local bytes
     bytes=$(_offsite_usage_bytes "$1")
-    python3 -c "print(round($bytes / 1073741824, 2))" 2>/dev/null || echo 0
+    _bytes_to_gb "$bytes"
+}
+
+_bytes_to_gb() {
+    awk -v bytes="$1" 'BEGIN { printf "%.2f\n", bytes / 1073741824 }'
 }
 
 # ---------------------------------------------------------------------------
@@ -117,24 +119,33 @@ _offsite_prune() {
 
     # --- Storage-cap pruning: use REAL per-file sizes, oldest-first ---
     if [[ $max_gb -gt 0 ]]; then
-        local cap_bytes used_bytes
-        cap_bytes=$(python3 -c "print(int($max_gb * 1073741824))" 2>/dev/null || echo 0)
-        used_bytes=$(_offsite_usage_bytes "$remote_root")
-        log "  Offsite: remote usage $(python3 -c "print(round($used_bytes/1073741824,2))" 2>/dev/null || echo '?')GB / ${max_gb}GB cap"
+        local -A size_of=()
+        local line fsize used_bytes=0
+        while IFS= read -r line; do
+            fsize="${line%% *}"
+            [[ "$fsize" =~ ^[0-9]+$ ]] || fsize=0
+            size_of["${line#* }"]=$fsize
+            used_bytes=$(( used_bytes + fsize ))
+        done < <(_offsite_file_sizes "$remote_root")
 
-        if [[ "$used_bytes" =~ ^[0-9]+$ && "$cap_bytes" =~ ^[0-9]+$ && $used_bytes -gt $cap_bytes ]]; then
-            log "  Offsite: storage cap exceeded — marking oldest for pruning"
-            local projected=$used_bytes fsize fname
-            while IFS= read -r line; do
-                [[ $projected -le $cap_bytes ]] && break
-                fsize="${line%% *}"
-                fname="${line#* }"
-                [[ "$fsize" =~ ^[0-9]+$ ]] || fsize=0
+        local cap_bytes=$(( 10#$max_gb * 1073741824 ))
+        log "  Offsite: remote usage $(_bytes_to_gb "$used_bytes")GB / ${max_gb}GB cap"
+
+        # What the count rule marked is already on its way out.
+        local projected=$used_bytes fname
+        for fname in ${to_delete[@]+"${to_delete[@]}"}; do
+            projected=$(( projected - ${size_of[$fname]:-0} ))
+        done
+
+        if [[ $projected -gt $cap_bytes ]]; then
+            log "  Offsite: storage cap exceeded, marking oldest for pruning"
+            for fname in "${remote_backups[@]}"; do
+                [[ $projected -gt $cap_bytes ]] || break
                 if ! _already_marked "$fname"; then
                     to_delete+=("$fname")
-                    projected=$(( projected - fsize ))
+                    projected=$(( projected - ${size_of[$fname]:-0} ))
                 fi
-            done < <(_offsite_file_sizes "$remote_root")
+            done
         fi
     fi
 
