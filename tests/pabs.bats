@@ -1862,3 +1862,13 @@ _agent_child() {
     tar -tzf "$AGENT_BASE/pabs-bundle-vm-d.meta.tar.gz" | grep -q 'extra/notes.yaml'
     [[ "$output" != *FAILED* ]]
 }
+
+@test "haos _prune_old_host_backups: a failing backup list does not abort the agent" {
+    strict_run "$(_handler_child haos)
+        _ha() { return 1; }
+        _prune_old_host_backups abc123
+        echo reached"
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *reached* ]]
+}

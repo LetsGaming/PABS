@@ -194,7 +194,10 @@ _prune_old_host_backups() {
     log "Pruning old pabs-* backups on HA host (keeping $HAOS_KEEP_ON_HOST)..."
 
     local list_json
-    list_json=$(_ha backup list 2>/dev/null) || return
+    if ! list_json=$(_ha backup list 2>/dev/null); then
+        log_warn "  Could not list backups, nothing pruned"
+        return 0
+    fi
 
     # Collect pabs-* backup slugs sorted oldest-first, no python3 needed.
     # Extract "slug":"X","name":"Y" pairs, filter by backup name prefix,
