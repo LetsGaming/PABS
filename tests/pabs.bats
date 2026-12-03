@@ -12,7 +12,7 @@
 #   bats tests/pabs.bats --filter rotate # run only rotation tests
 # =============================================================================
 
-PABS_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
+load helpers
 
 # ---------------------------------------------------------------------------
 # Helpers
