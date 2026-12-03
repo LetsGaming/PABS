@@ -2574,3 +2574,20 @@ _ha_entry() { printf '{"slug":"%s","name":"%s","date":"%s","type":"full"}' "$@";
     [ ! -s "$REMOVED" ]
     [[ "$output" == *"NOTICE HA snapshots NOT pruned"* ]]
 }
+
+@test "docker _backup_portainer: the stack export writes nothing to stdout" {
+    python3 --version >/dev/null 2>&1 || python3() { python "$@"; }
+    export -f python3 2>/dev/null || true
+    strict_run "$(_handler_child docker)
+        log() { echo \"\$*\" >&2; }; log_warn() { log \"\$*\"; }; stage_path() { :; }
+        docker() { :; }
+        curl() { echo '[{\"Name\":\"web\",\"Content\":\"services: {}\"}]'; }
+        PORTAINER_TOKEN=token; DOCKER_SEARCH_PATHS='$BATS_TEST_TMPDIR/none'
+        mkdir -p \"\$STAGE_DIR\"
+        _backup_portainer 2>'$BATS_TEST_TMPDIR/err'"
+
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    grep -q 'Exported 1 stacks' "$BATS_TEST_TMPDIR/err"
+    [ -f "$BATS_TEST_TMPDIR/stage/portainer-stacks/web/docker-compose.yml" ]
+}

@@ -234,7 +234,8 @@ for stack in data:
         with open(os.path.join(stack_dir, "docker-compose.yml"), "w") as f:
             f.write(content)
 
-print(f"Exported {len(data)} stacks")
+# stdout of the agent is read by the host as file paths.
+print(f"Exported {len(data)} stacks", file=sys.stderr)
 '
             _notes+=("Portainer stacks exported via API to portainer-stacks/")
         else
