@@ -869,3 +869,18 @@ _core_child() {
     [[ "$output" == *"OK No backup running"* ]]
     [[ "$output" != *"WARN"* ]]
 }
+
+# ---------------------------------------------------------------------------
+# Whole backup runs in a sandbox
+# ---------------------------------------------------------------------------
+
+@test "backup.sh: removes an interrupted transfer left by an earlier run" {
+    make_sandbox
+    mkdir -p "$SB_ROOT/2025-01-01_03-00-00.tmp" "$SB_ROOT/notes.tmp"
+
+    run_backup
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$SB_ROOT/2025-01-01_03-00-00.tmp" ]
+    [ -d "$SB_ROOT/notes.tmp" ]
+}

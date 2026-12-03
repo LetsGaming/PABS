@@ -18,3 +18,92 @@ strict_run() {
     run bash -c "set -euo pipefail
 $1"
 }
+
+# make_sandbox
+# Copies backup.sh and src/ into a throwaway tree with a config that points at
+# a fake USB and stage. The backup sections write small fixed files, and system
+# commands are exported functions, which win over PATH even after
+# normalize_path. SB_FAIL_AGENTS names agents that fail, SB_CORRUPT damages the
+# copy on the USB.
+make_sandbox() {
+    export SB="$BATS_TEST_TMPDIR/sb"
+    export SB_USB="$SB/usb"
+    export SB_ROOT="$SB_USB/proxmox-backup"
+    export SB_STAGE="$SB/stage"
+    export SB_ALERTS="$SB/alerts"
+    export PABS_FALLBACK_LOG="$SB/fallback.log"
+    mkdir -p "$SB/app" "$SB_USB" "$SB_STAGE"
+    cp -r "$PABS_DIR/backup.sh" "$PABS_DIR/src" "$SB/app/"
+    sed -e "s|^USB_MOUNT=.*|USB_MOUNT=\"$SB_USB\"|" \
+        -e "s|^LOCAL_STAGE_BASE=.*|LOCAL_STAGE_BASE=\"$SB_STAGE\"|" \
+        "$PABS_DIR/config.template.sh" > "$SB/app/config.sh"
+    sandbox_config 'DISCORD_WEBHOOK="https://example.invalid/hook"'
+
+    printf '
+check_root() { :; }
+' >> "$SB/app/src/lib/preflight.sh"
+    cat >> "$SB/app/src/lib/sections.sh" <<'STUBS'
+
+section_proxmox_configs()   { echo data > "$STAGE_DIR/etc-pve.tar"; }
+section_vm_ct_definitions() { :; }
+section_cron_jobs()         { :; }
+section_firewall()          { :; }
+section_ssh_keys()          { :; }
+section_system_state()      { :; }
+section_custom_scripts()    { :; }
+section_vm_agents() {
+    local entry label
+    for entry in ${VM_AGENTS[@]+"${VM_AGENTS[@]}"}; do
+        read -r label _ <<< "$entry"
+        mkdir -p "$STAGE_DIR/vm-agents/$label"
+        if [[ " ${SB_FAIL_AGENTS:-} " == *" $label "* ]]; then
+            log_err "agent $label failed"
+            continue
+        fi
+        echo bundle > "$STAGE_DIR/vm-agents/$label/bundle.tar.zst"
+    done
+}
+STUBS
+    stub_system
+}
+
+# Appends one line to the sandbox config.sh.
+sandbox_config() { printf '%s\n' "$1" >> "$SB/app/config.sh"; }
+
+stub_system() {
+    curl()       { printf '%s\n' "$*" >> "$SB_ALERTS"; }
+    python3()    { printf '%s\n' "${@: -1}"; }
+    flock()      { return 0; }
+    mountpoint() { return 0; }
+    findmnt() {
+        case "$*" in
+            *SOURCE*)  echo /dev/sdz1 ;;
+            *OPTIONS*) echo rw,relatime ;;
+        esac
+    }
+    blkid() { :; }
+    lsblk() { :; }
+    dmesg() { :; }
+    rsync() {
+        local src="${*: -2:1}" dst="${*: -1}"
+        mkdir -p "$dst"
+        cp -a "$src." "$dst"
+        [[ -z "${SB_CORRUPT:-}" ]] || echo damage >> "$dst/etc-pve.tar"
+    }
+    export -f curl python3 flock mountpoint findmnt blkid lsblk dmesg rsync
+}
+
+run_backup() { run bash "$SB/app/backup.sh" "$@"; }
+
+# sandbox_backup NAME [LABEL...]: a committed backup holding a bundle for each
+# label.
+sandbox_backup() {
+    local dir="$SB_ROOT/$1" label
+    shift
+    mkdir -p "$dir"
+    echo data > "$dir/etc-pve.tar"
+    for label in "$@"; do
+        mkdir -p "$dir/vm-agents/$label"
+        echo bundle > "$dir/vm-agents/$label/bundle.tar.zst"
+    done
+}

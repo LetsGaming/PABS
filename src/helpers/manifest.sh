@@ -87,6 +87,16 @@ verify_manifest_on_usb() {
     fi
 }
 
+# A run that lost power during the USB transfer leaves <date>.tmp behind. Call
+# this only while holding the lock, so no other run is writing one.
+remove_interrupted_transfers() {
+    local dir
+    while IFS= read -r dir; do
+        log_warn "Removing interrupted transfer: $dir"
+        rm -rf "$dir"
+    done < <(list_interrupted_transfers "$BACKUP_ROOT")
+}
+
 # -----------------------------------------------------------------------------
 # ROTATION
 # Removes the oldest completed backup directories once we exceed KEEP_BACKUPS.
