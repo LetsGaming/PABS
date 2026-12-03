@@ -247,9 +247,11 @@ fi
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Lock ---"
-[[ -f "$LOCK_FILE" ]] \
-    && _warn "Lock file exists: $LOCK_FILE (backup may be running or crashed)" \
-    || _ok "No lock file"
+if lock_is_held "$LOCK_FILE"; then
+    _warn "A backup is running (lock held: $LOCK_FILE)"
+else
+    _ok "No backup running"
+fi
 
 # ---------------------------------------------------------------------------
 # Summary

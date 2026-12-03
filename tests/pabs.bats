@@ -856,3 +856,16 @@ _core_child() {
     [ "$status" -eq 0 ]
     [ "$output" = $'free\nheld' ]
 }
+
+@test "pabs-status: a leftover lock file is not reported as a running backup" {
+    : > "$BATS_TEST_TMPDIR/lock"
+    strict_run "
+        source '$PABS_DIR/src/lib/backups.sh'
+        flock() { return 0; }
+        _ok() { echo \"OK \$*\"; }; _warn() { echo \"WARN \$*\"; }
+        LOCK_FILE='$BATS_TEST_TMPDIR/lock'
+        eval \"\$(sed -n '/--- Lock ---/,/^# Summary/p' '$PABS_DIR/pabs-status.sh')\""
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK No backup running"* ]]
+    [[ "$output" != *"WARN"* ]]
+}
