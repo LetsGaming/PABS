@@ -407,7 +407,8 @@ section_vm_agents() {
         local pull_ok=true
         for remote_file in "${remote_files[@]}"; do
             if $remote_has_rsync; then
-                if ! rsync -a -s -e "ssh ${ssh_opts[*]@Q}" \
+                # -L: the HAOS agent reports a link to the snapshot.
+                if ! rsync -a -L -s -e "ssh ${ssh_opts[*]@Q}" \
                         "$ssh_user@$vm_host:$remote_file" "$local_dest/" 2>>"$LOG"; then
                     log "  ✗  [$label] rsync failed for $(basename "$remote_file")"
                     pull_ok=false

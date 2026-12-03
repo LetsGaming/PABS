@@ -26,10 +26,10 @@
 #
 #   Type handlers signal the prebuilt mode by setting AGENT_PREBUILT_FILE to
 #   the path of an already-complete file before returning from run_backup().
-#   When set, agent.sh bypasses tar+zstd entirely and moves that file directly
-#   to <output_path>.tar. This eliminates double-compression of HA snapshots
-#   (which are already compressed internally) and removes the zstd dependency
-#   from environments like the HAOS SSH add-on that don't have it.
+#   When set, agent.sh bypasses tar+zstd entirely and makes <output_path>.tar
+#   a symlink to that file. The host follows the link, and removing the link
+#   leaves the file. This avoids double compression of HA snapshots (already
+#   compressed internally) and needs no zstd.
 #
 # Type detection (first match wins, all overridable via /etc/pabs-agent/config):
 #   haos    — ha CLI present + /config/configuration.yaml exists
@@ -515,11 +515,12 @@ Kernel:   $(uname -r)
     if [[ -n "${AGENT_PREBUILT_FILE:-}" ]]; then
         # Handler set AGENT_PREBUILT_FILE — it already produced a complete,
         # self-contained backup file (e.g. the HAOS native .tar snapshot).
-        # Move it directly to the output path, preserving its extension.
+        # It stays where it is: the output path only links to it, so a failed
+        # pull or the cleanup after a good one cannot destroy it.
         [[ -f "$AGENT_PREBUILT_FILE" ]]             || die "AGENT_PREBUILT_FILE set but file not found: $AGENT_PREBUILT_FILE"
         local ext="${AGENT_PREBUILT_FILE##*.}"
         final_path="${output_path}.${ext}"
-        mv "$AGENT_PREBUILT_FILE" "$final_path"
+        ln -sfn "$AGENT_PREBUILT_FILE" "$final_path"
         log "Bundle ready (prebuilt ${ext}): $final_path"
 
         # The staging dir holds the metadata and any EXTRA_PATHS. It travels as
@@ -553,7 +554,7 @@ Kernel:   $(uname -r)
     fi
 
     local size_kb
-    size_kb=$(du -sk "$final_path" | cut -f1)
+    size_kb=$(du -skL "$final_path" | cut -f1)
     log "Size: ${size_kb}KB"
 
     # Emit paths to stdout — one per line, sections.sh pulls everything listed.

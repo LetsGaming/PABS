@@ -1872,3 +1872,65 @@ _agent_child() {
     [ "$status" -eq 0 ]
     [[ "$output" == *reached* ]]
 }
+
+# ---------------------------------------------------------------------------
+# Home Assistant snapshot stays on Home Assistant
+# ---------------------------------------------------------------------------
+
+@test "haos agent: hands the host a link and leaves the snapshot in place" {
+    need_symlinks
+    make_haos_agent
+
+    run_agent
+
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "$AGENT_BASE/pabs-bundle-vm-d.tar" ]
+    [ -L "$AGENT_BASE/pabs-bundle-vm-d.tar" ]
+    [ -f "$HA_BACKUP/abc123.tar" ]
+    [ ! -L "$HA_BACKUP/abc123.tar" ]
+}
+
+@test "section_vm_agents: follows a snapshot link and removes only the link" {
+    need_symlinks
+    make_agent_link
+    local mode
+    for mode in rsync cat; do
+        export GUEST_NO_RSYNC=""
+        [[ "$mode" == rsync ]] || export GUEST_NO_RSYNC=1
+        echo snapshot > "$BATS_TEST_TMPDIR/abc123.tar"
+        ln -sfn "$BATS_TEST_TMPDIR/abc123.tar" "$REMOTE_TMP/pabs-bundle-vm1-d.tar"
+        echo "$REMOTE_TMP/pabs-bundle-vm1-d.tar" > "$AGENT_OUT"
+        rm -rf "$HOST_STAGE/tree/vm-agents"
+
+        run_agent_section
+
+        [[ "$output" == *"errors=0"* ]]
+        local pulled="$HOST_STAGE/tree/vm-agents/vm1/pabs-bundle-vm1-d.tar"
+        [ -f "$pulled" ]
+        [ ! -L "$pulled" ]
+        [ "$(cat "$pulled")" = snapshot ]
+        [ ! -e "$REMOTE_TMP/pabs-bundle-vm1-d.tar" ]
+        [ "$(cat "$BATS_TEST_TMPDIR/abc123.tar")" = snapshot ]
+    done
+}
+
+@test "haos _prune_old_host_backups: keeps the new snapshot, also with HAOS_KEEP_ON_HOST=0" {
+    local keep expected
+    for keep in 0 1 2; do
+        strict_run "$(_handler_child haos)
+            HAOS_KEEP_ON_HOST=$keep
+            _ha() {
+                if [[ \"\$2\" == list ]]; then
+                    echo '[{\"slug\":\"old1\",\"name\":\"pabs-auto-1\"},{\"slug\":\"old2\",\"name\":\"pabs-auto-2\"},{\"slug\":\"new\",\"name\":\"pabs-auto-3\"},{\"slug\":\"mine\",\"name\":\"manual\"}]'
+                else
+                    echo \"\$3\" >> '$BATS_TEST_TMPDIR/removed-$keep'
+                fi
+            }
+            _prune_old_host_backups new"
+
+        [ "$status" -eq 0 ]
+        expected=$'old1\nold2'
+        [[ $keep -lt 2 ]] || expected=old1
+        [ "$(cat "$BATS_TEST_TMPDIR/removed-$keep")" = "$expected" ]
+    done
+}

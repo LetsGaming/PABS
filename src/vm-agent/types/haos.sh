@@ -14,7 +14,8 @@
 #   1. Triggers: ha backup new --name "pabs-<date>"
 #   2. Polls until the backup appears in: ha backup list
 #   3. Sets AGENT_PREBUILT_FILE to /backup/<slug>.tar
-#   4. agent.sh moves that file directly to the output path — no re-compression.
+#   4. agent.sh links the output path to that file: no re-compression, and the
+#      snapshot stays in Home Assistant.
 #      The HA .tar is the backup. It is already internally compressed by HA.
 #      Double-wrapping it in tar+zstd would waste CPU, waste space, and require
 #      zstd to be installed in the HAOS SSH add-on environment (Alpine Linux).
@@ -33,8 +34,9 @@
 #   HAOS_BACKUP_PASSWORD=""             Encrypt the snapshot (leave empty = no encryption)
 #   HAOS_WAIT_SECONDS=300               Max seconds to wait for backup to finish
 #   HAOS_POLL_INTERVAL=10               How often to poll (seconds)
-#   HAOS_KEEP_ON_HOST=1                 How many pabs-* backups to keep on the HA host
-#                                       (oldest auto-pruned after successful pull)
+#   HAOS_KEEP_ON_HOST=1                 How many pabs-* backups to keep on the HA host.
+#                                       The one of the current run always stays,
+#                                       also with 0, until a later run.
 #   HAOS_PARTIAL_ADDONS=""              Comma-separated add-on slugs (partial backup only)
 #   HAOS_PARTIAL_FOLDERS=""             Comma-separated folders (partial backup only)
 #                                       Valid folders: homeassistant,ssl,share,media,addons/local
@@ -163,7 +165,7 @@ _wait_for_backup() {
 # -----------------------------------------------------------------------------
 
 # Signal to agent.sh that the HA .tar is the complete backup output.
-# agent.sh will move it directly to the bundle output path — no re-compression.
+# agent.sh links the bundle output path to it: no re-compression.
 # The HA snapshot is already internally compressed; wrapping it in tar+zstd
 # would waste CPU, waste space, and require zstd in the HAOS SSH add-on shell.
 #
@@ -176,7 +178,7 @@ _register_prebuilt_file() {
     [[ -f "$backup_file" ]] || die "Backup file not found at expected path: $backup_file"
 
     # agent.sh checks this variable after run_backup() returns.
-    # When set, it skips tar+zstd and moves this file directly to output_path.
+    # When set, it skips tar+zstd and links output_path to this file.
     AGENT_PREBUILT_FILE="$backup_file"
 
     HAOS_BACKUP_SIZE_MB=$(du -sm "$backup_file" 2>/dev/null | cut -f1)
@@ -188,10 +190,15 @@ _register_prebuilt_file() {
 # PRUNE OLD PABS BACKUPS FROM HA HOST
 # -----------------------------------------------------------------------------
 
+# The snapshot of this run is never removed: the host has not pulled it yet.
+# So it counts as one of the kept ones, and with 0 it goes in the next run.
 _prune_old_host_backups() {
-    if [[ $HAOS_KEEP_ON_HOST -le 0 ]]; then return; fi
+    local current="$1"
+    local keep="${HAOS_KEEP_ON_HOST:-1}"
+    [[ "$keep" =~ ^[0-9]+$ ]] || keep=1
+    local keep_older=$(( keep > 1 ? keep - 1 : 0 ))
 
-    log "Pruning old pabs-* backups on HA host (keeping $HAOS_KEEP_ON_HOST)..."
+    log "Pruning old pabs-* backups on HA host (keeping $(( keep_older + 1 )))..."
 
     local list_json
     if ! list_json=$(_ha backup list 2>/dev/null); then
@@ -201,14 +208,14 @@ _prune_old_host_backups() {
 
     # Collect pabs-* backup slugs sorted oldest-first, no python3 needed.
     # Extract "slug":"X","name":"Y" pairs, filter by backup name prefix,
-    # then drop the newest HAOS_KEEP_ON_HOST entries (keep them, delete the rest).
-    local all_slugs keep_count old_slugs total
-    keep_count="${HAOS_KEEP_ON_HOST:-1}"
+    # then drop the newest keep_older entries (keep them, delete the rest).
+    local all_slugs old_slugs total
     all_slugs=$(echo "$list_json" \
         | grep -o '"slug":"[^"]*","name":"[^"]*"' \
-        | grep '"name":"'${HAOS_BACKUP_NAME} \
+        | grep -F "\"name\":\"${HAOS_BACKUP_NAME}" \
         | grep -o '"slug":"[^"]*"' \
-        | sed 's/"slug":"//;s/"//g') || true
+        | sed 's/"slug":"//;s/"//g' \
+        | grep -vxF "$current") || true
 
     if [ -z "$all_slugs" ]; then
         log "  Nothing to prune"
@@ -216,13 +223,13 @@ _prune_old_host_backups() {
     fi
 
     total=$(echo "$all_slugs" | wc -l | tr -d ' ')
-    if [ "$total" -le "$keep_count" ]; then
-        log "  Nothing to prune ($total backup(s), keeping $keep_count)"
+    if [ "$total" -le "$keep_older" ]; then
+        log "  Nothing to prune ($total older backup(s), keeping $keep_older)"
         return
     fi
 
-    # Drop the last $keep_count lines (newest), delete the rest
-    old_slugs=$(echo "$all_slugs" | head -n "$(( total - keep_count ))")
+    # Drop the last $keep_older lines (newest), delete the rest
+    old_slugs=$(echo "$all_slugs" | head -n "$(( total - keep_older ))")
 
     while IFS= read -r slug; do
         [ -z "$slug" ] && continue
@@ -340,7 +347,7 @@ run_backup() {
     _write_restore_notes "$slug" "$size_mb"
 
     # Clean up old pabs-* backups from the HA host
-    _prune_old_host_backups
+    _prune_old_host_backups "$slug"
 
     log "HAOS backup complete — slug: $slug (${size_mb}MB) — prebuilt .tar, no re-compression"
 }

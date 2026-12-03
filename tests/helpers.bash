@@ -271,9 +271,12 @@ make_agent_link() {
     }
     rsync() {
         printf 'rsync %s\n' "$*" >> "$CALLS"
-        local src="${*: -2:1}"
+        local src="${*: -2:1}" arg follow=-P
+        for arg in "$@"; do
+            [[ ! "$arg" =~ ^-[A-Za-z]*L ]] || follow=-L
+        done
         src="${src#*:}"
-        cp -L "$src" "${*: -1}"
+        cp "$follow" "$src" "${*: -1}"
     }
     timeout() {
         while [[ "$1" == -* ]]; do shift 2; done
@@ -288,6 +291,13 @@ make_agent_link() {
 remote_bundle() {
     echo "${2:-data}" > "$REMOTE_TMP/$1"
     echo "$REMOTE_TMP/$1" >> "$AGENT_OUT"
+}
+
+# Real symlinks on Git Bash need this, Linux ignores it.
+need_symlinks() {
+    export MSYS=winsymlinks:sys
+    ln -sfn target "$BATS_TEST_TMPDIR/probe-link"
+    [[ -L "$BATS_TEST_TMPDIR/probe-link" ]] || skip "needs symlinks"
 }
 
 # Runs section_vm_agents for the one agent "vm1" and prints the error count.
