@@ -108,14 +108,25 @@ stage_result() {
     esac
 }
 
-# Copy a path into the staging tree, preserving its absolute path via rsync --relative.
+# The HAOS SSH add-on has no rsync, so tar stands in for it.
+_copy_to_stage() {
+    local src="$1" base=/
+    if command -v rsync &>/dev/null; then
+        rsync -a --relative "$src" "$STAGE_DIR/"
+        return
+    fi
+    [[ "$src" == /* ]] || base=.
+    tar -C "$base" -cf - "${src#/}" | tar -C "$STAGE_DIR" -xf -
+}
+
+# Copy a path into the staging tree, preserving its absolute path.
 # Always returns 0: a failure reaches the host as a notice.
 stage_path() {
     local src="$1"
     local label="${2:-$src}"
     local rc=0
     if [[ -e "$src" ]]; then
-        rsync -a --relative "$src" "$STAGE_DIR/" || rc=$?
+        _copy_to_stage "$src" || rc=$?
         stage_result "$rc" "$label"
     else
         STAGE_RESULT=missing
@@ -235,6 +246,22 @@ load_type_handler() {
     [[ -f "$handler" ]] || die "No handler for type '$type' at $handler"
     # shellcheck source=/dev/null
     source "$handler"
+}
+
+# -----------------------------------------------------------------------------
+# SIDECAR  (what travels next to a prebuilt bundle)
+# -----------------------------------------------------------------------------
+
+# Compresses the staging tree into $1, in the format its extension names.
+write_sidecar() {
+    local tmp="$1.tmp"
+    BUNDLE_TMP="$tmp"
+    if [[ "$1" == *.zst ]]; then
+        tar -C "$STAGE_DIR" -cf - . | zstd -q -T0 -o "$tmp" || return 1
+    else
+        tar -C "$STAGE_DIR" -czf "$tmp" . || return 1
+    fi
+    mv "$tmp" "$1"
 }
 
 # -----------------------------------------------------------------------------
@@ -495,17 +522,22 @@ Kernel:   $(uname -r)
         mv "$AGENT_PREBUILT_FILE" "$final_path"
         log "Bundle ready (prebuilt ${ext}): $final_path"
 
-        # The staging dir still contains metadata (restore-notes.txt,
-        # agent-meta.txt). Compress it as a small sidecar so that information
-        # is preserved on the Proxmox side alongside the prebuilt file.
-        local meta_path="${output_path}.meta.tar.zst"
+        # The staging dir holds the metadata and any EXTRA_PATHS. It travels as
+        # a sidecar next to the prebuilt file. Without zstd (HAOS SSH add-on) a
+        # sidecar is written only when it carries data.
+        local meta_path=""
         if command -v zstd &>/dev/null; then
-            local meta_tmp="${meta_path}.tmp"
-            tar -C "$STAGE_DIR" -cf - . | zstd -q -T0 -o "$meta_tmp"                 && mv "$meta_tmp" "$meta_path"                 || { log_warn "Meta sidecar compression failed — skipping (non-fatal)"; meta_path=""; }
+            meta_path="${output_path}.meta.tar.zst"
+        elif [[ -n "${AGENT_SIDECAR_REQUIRED:-}" ]]; then
+            meta_path="${output_path}.meta.tar.gz"
         else
-            # zstd not available (e.g. HAOS SSH add-on) — skip the sidecar.
-            # The prebuilt file is the backup; metadata is nice-to-have.
-            log_warn "zstd not available — skipping metadata sidecar (non-fatal)"
+            log_warn "zstd not available: skipping metadata sidecar (non-fatal)"
+        fi
+        if [[ -n "$meta_path" ]] && ! write_sidecar "$meta_path"; then
+            log_warn "Meta sidecar failed: $meta_path"
+            if [[ -n "${AGENT_SIDECAR_REQUIRED:-}" ]]; then
+                notify_host "FAILED: the archive holding EXTRA_PATHS was not written"
+            fi
             meta_path=""
         fi
     else

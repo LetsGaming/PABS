@@ -22,7 +22,8 @@
 # OUTPUT FORMAT:
 #   <slug>.tar  — the native HA backup, restorable directly in the HA UI or
 #                 via: ha backup restore <slug>
-#   (+ optional .meta.tar.zst sidecar with restore-notes.txt if zstd available)
+#   (+ .meta.tar.zst sidecar with restore-notes.txt and EXTRA_PATHS. Without
+#     zstd, a .meta.tar.gz is written when there are EXTRA_PATHS, else nothing)
 #
 # ALL DEFAULTS ARE OVERRIDABLE in /etc/pabs-agent/config:
 #
@@ -37,6 +38,7 @@
 #   HAOS_PARTIAL_ADDONS=""              Comma-separated add-on slugs (partial backup only)
 #   HAOS_PARTIAL_FOLDERS=""             Comma-separated folders (partial backup only)
 #                                       Valid folders: homeassistant,ssl,share,media,addons/local
+#   EXTRA_PATHS=""                      Space-separated extra paths, kept in the sidecar
 # =============================================================================
 
 # --- Defaults ---
@@ -229,6 +231,19 @@ _prune_old_host_backups() {
 }
 
 # -----------------------------------------------------------------------------
+# EXTRA PATHS
+# -----------------------------------------------------------------------------
+
+_stage_extra_paths() {
+    local extra
+    for extra in ${EXTRA_PATHS:-}; do
+        stage_extra_path "$extra"
+        [[ "$STAGE_RESULT" != "missing" ]] || continue
+        AGENT_SIDECAR_REQUIRED=true
+    done
+}
+
+# -----------------------------------------------------------------------------
 # RESTORE NOTES
 # -----------------------------------------------------------------------------
 
@@ -287,6 +302,10 @@ _write_restore_notes() {
         [ -n "$partial_note" ] && echo "$partial_note"
         [ -n "$type_note" ] && echo "$type_note"
         echo "  - HAOS version at backup time: $haos_version"
+        if [[ -n "${EXTRA_PATHS:-}" ]]; then
+            echo "  - EXTRA_PATHS are not part of the snapshot. They are in the .meta"
+            echo "    archive next to it: $EXTRA_PATHS"
+        fi
     } > "$STAGE_DIR/restore-notes.txt"
     log "  ✓ restore-notes.txt written"
 }
@@ -311,6 +330,8 @@ run_backup() {
     # Called directly (not in a subshell) so AGENT_PREBUILT_FILE propagates.
     _register_prebuilt_file "$slug"
     local size_mb="${HAOS_BACKUP_SIZE_MB:-0}"
+
+    _stage_extra_paths
 
     # Write restore instructions
     _write_restore_notes "$slug" "$size_mb"

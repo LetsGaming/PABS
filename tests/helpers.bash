@@ -309,3 +309,23 @@ run_agent_section() {
         section_vm_agents
         echo \"errors=\$ERRORS\""
 }
+
+# make_haos_agent
+# make_agent with the HAOS handler and a fake `ha` CLI whose one snapshot,
+# abc123, lies in $HA_BACKUP.
+make_haos_agent() {
+    make_agent
+    export HA_BACKUP="$BATS_TEST_TMPDIR/ha-backup"
+    mkdir -p "$HA_BACKUP"
+    echo snapshot > "$HA_BACKUP/abc123.tar"
+    agent_config "PABS_TYPE=haos
+HAOS_BACKUP_DIR='$HA_BACKUP'"
+    ha() {
+        case " $* " in
+            *" backup new "*)  echo '{"slug":"abc123"}' ;;
+            *" backup list "*) echo '{"slug":"abc123","name":"pabs-auto-x"}' ;;
+            *)                 echo '{"version":"1"}' ;;
+        esac
+    }
+    export -f ha
+}

@@ -1843,3 +1843,22 @@ _agent_child() {
     [ "$status" -eq 0 ]
     [ "$output" = "errors=2 notices=2" ]
 }
+
+@test "haos agent: EXTRA_PATHS travel in a sidecar, also without rsync and zstd" {
+    make_haos_agent
+    mkdir -p "$BATS_TEST_TMPDIR/extra"
+    echo keep-me > "$BATS_TEST_TMPDIR/extra/notes.yaml"
+    agent_config "EXTRA_PATHS='$BATS_TEST_TMPDIR/extra'"
+    command() {
+        [[ "$1" != -v || ( "$2" != rsync && "$2" != zstd ) ]] || return 1
+        builtin command "$@"
+    }
+    export -f command
+
+    run_agent
+
+    [ "$status" -eq 0 ]
+    [ "${lines[1]}" = "$AGENT_BASE/pabs-bundle-vm-d.meta.tar.gz" ]
+    tar -tzf "$AGENT_BASE/pabs-bundle-vm-d.meta.tar.gz" | grep -q 'extra/notes.yaml'
+    [[ "$output" != *FAILED* ]]
+}
