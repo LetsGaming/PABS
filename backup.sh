@@ -12,6 +12,7 @@
 #   setup.sh                     ← interactive setup wizard (start here)
 #   src/lib/env.sh               ← PATH normalization, command probes (sourced first)
 #   src/lib/core.sh              ← logging, lock, trap, notifications
+#   src/lib/backups.sh           ← queries on the backups on USB
 #   src/lib/offsite.sh           ← rclone encryption, upload, retention pruning
 #   src/lib/preflight.sh         ← pre-flight validation checks
 #   src/lib/sections.sh          ← 8 backup section functions + helpers
@@ -80,6 +81,7 @@ readonly SCRIPT_VERSION DATE
 # Source libs in dependency order:
 #   core.sh sets up logging and the ERR/EXIT trap; everything after needs log()
 source "$PABS_DIR/src/lib/core.sh"
+source "$PABS_DIR/src/lib/backups.sh"
 source "$PABS_DIR/src/lib/offsite.sh"
 source "$PABS_DIR/src/lib/preflight.sh"
 source "$PABS_DIR/src/lib/sections.sh"
@@ -118,8 +120,7 @@ check_usb_mounted
 if [[ "$VERIFY_MODE" == "true" ]]; then
     target="$VERIFY_TARGET"
     if [[ -z "$target" ]]; then
-        target=$(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d ! -name '.*' ! -name '*.tmp' \
-            | sort | tail -1)
+        target=$(list_backup_dirs "$BACKUP_ROOT" | tail -1)
     fi
     [[ -n "$target" && -d "$target" ]] || die "No backup found to verify (looked in $BACKUP_ROOT)."
     [[ -f "$target/MANIFEST.sha256" ]] || die "No MANIFEST.sha256 in $target — cannot verify."

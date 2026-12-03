@@ -29,6 +29,8 @@ _source_manifest() {
     log()      { echo "[LOG] $*" >> "$LOG"; }
     log_warn() { echo "[WARN] $*" >> "$LOG"; : $(( WARNINGS++ )); }
     log_err()  { echo "[ERR] $*"  >> "$LOG"; : $(( ERRORS++ )); }
+    # shellcheck source=../src/lib/backups.sh
+    source "$PABS_DIR/src/lib/backups.sh"
     # shellcheck source=../src/helpers/manifest.sh
     source "$PABS_DIR/src/helpers/manifest.sh"
 }
@@ -720,4 +722,35 @@ _source_preflight() {
     strict_run "source '$PABS_DIR/src/vm-agent/agent.sh'; declare -F stage_path"
     [ "$status" -eq 0 ]
     [ "$output" = "stage_path" ]
+}
+
+# ---------------------------------------------------------------------------
+# Which directories count as backups
+# ---------------------------------------------------------------------------
+
+@test "rotate_old_backups: leaves directories that are not date-named alone" {
+    _source_manifest
+    _make_backups 2
+    mkdir -p "$BACKUP_ROOT/0-manual-copy" "$BACKUP_ROOT/2025-01-09_03-00-00.tmp"
+    KEEP_BACKUPS=1
+
+    rotate_old_backups
+
+    [ -d "$BACKUP_ROOT/0-manual-copy" ]
+    [ -d "$BACKUP_ROOT/2025-01-02_03-00-00" ]
+    [ ! -d "$BACKUP_ROOT/2025-01-01_03-00-00" ]
+}
+
+@test "backup age check: ignores an interrupted transfer and foreign folders" {
+    local root="$BATS_TEST_TMPDIR/root"
+    mkdir -p "$root/2025-01-01_03-00-00" "$root/2025-02-01_03-00-00.tmp" "$root/zzz-notes"
+    strict_run "
+        source '$PABS_DIR/src/lib/backups.sh'
+        source '$PABS_DIR/src/lib/usb_health.sh'
+        _ok() { echo \"\$*\"; }; _warn() { echo \"\$*\"; }; _fail() { echo \"\$*\"; }
+        _usb_backup_age_check '$root'"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"days ago"* ]]
+    [[ "$output" != *".tmp"* ]]
+    [[ "$output" != *"zzz-notes"* ]]
 }

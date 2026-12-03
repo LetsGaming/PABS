@@ -41,6 +41,7 @@ for arg in "$@"; do
 done
 
 source "$PABS_DIR/config.sh"
+source "$PABS_DIR/src/lib/backups.sh"
 source "$PABS_DIR/src/lib/usb_health.sh"
 source "$PABS_DIR/src/lib/host_health.sh"
 
@@ -94,9 +95,7 @@ if mountpoint -q "$USB_MOUNT" 2>/dev/null; then
     USB_USED_PCT=$(df -k "$USB_MOUNT" | awk 'NR==2{ printf "%.0f", $3/$2*100 }')
     _ok "USB free: ${USB_FREE_GB}GB  (${USB_USED_PCT}% used)"
 
-    BACKUP_COUNT=0
-    [[ -d "$BACKUP_ROOT" ]] && \
-        BACKUP_COUNT=$(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d ! -name '.*' ! -name '*.tmp' | wc -l)
+    BACKUP_COUNT=$(list_backup_dirs "$BACKUP_ROOT" | wc -l)
     _ok "$BACKUP_COUNT backup(s) in $BACKUP_ROOT"
 else
     _fail "USB not mounted at $USB_MOUNT"
@@ -114,9 +113,8 @@ echo ""
 echo "--- Most Recent Backup ---"
 
 LATEST=""
-if [[ "$USB_OK" == "true" && -d "$BACKUP_ROOT" ]]; then
-    LATEST=$(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d ! -name '.*' ! -name '*.tmp' \
-        | sort | tail -1)
+if [[ "$USB_OK" == "true" ]]; then
+    LATEST=$(list_backup_dirs "$BACKUP_ROOT" | tail -1)
 fi
 
 if [[ -n "$LATEST" ]]; then

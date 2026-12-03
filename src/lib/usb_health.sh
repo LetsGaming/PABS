@@ -259,8 +259,7 @@ _usb_backup_age_check() {
     [[ -d "$backup_root" ]] || return 0
 
     local latest
-    latest=$(find "$backup_root" -mindepth 1 -maxdepth 1 -type d ! -name '.*' \
-        | sort | tail -1)
+    latest=$(list_backup_dirs "$backup_root" | tail -1)
     [[ -z "$latest" ]] && return 0
 
     local backup_name age_days

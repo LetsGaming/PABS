@@ -104,10 +104,7 @@ rotate_old_backups() {
 
     log "Rotating old backups (keeping last $KEEP_BACKUPS)..."
 
-    mapfile -t old_backups < <(
-        find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d ! -name ".*" ! -name "*.tmp" \
-            | sort | head -n -"$KEEP_BACKUPS"
-    )
+    mapfile -t old_backups < <(list_backup_dirs "$BACKUP_ROOT" | head -n -"$KEEP_BACKUPS")
 
     if [[ ${#old_backups[@]} -gt 0 ]]; then
         for dir in "${old_backups[@]}"; do

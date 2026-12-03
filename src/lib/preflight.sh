@@ -150,9 +150,7 @@ check_usb_space() {
         #   1. the last remaining backup is never purged (die below), and
         #   2. regular rotation (rotate_old_backups) still runs post-commit only.
         # If this alert fires regularly, lower KEEP_BACKUPS or use a larger drive.
-        mapfile -t existing < <(
-            find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d ! -name ".*" ! -name "*.tmp" | sort
-        )
+        mapfile -t existing < <(list_backup_dirs "$BACKUP_ROOT")
 
         if [[ ${#existing[@]} -gt 1 ]]; then
             log_warn "USB low on space. Auto-purging oldest backup: ${existing[0]}"
