@@ -1689,3 +1689,19 @@ _handler_child() {
     [ "$status" -eq 0 ]
     [[ "$output" == *reached* ]]
 }
+
+@test "haos _wait_for_backup: polls again until the snapshot is listed" {
+    strict_run "$(_handler_child haos)
+        sleep() { :; }
+        _ha() {
+            if [[ -e '$BATS_TEST_TMPDIR/listed' ]]; then
+                echo '{\"slug\":\"abc123\",\"name\":\"x\"}'
+            else
+                : > '$BATS_TEST_TMPDIR/listed'; echo '{}'
+            fi
+        }
+        _wait_for_backup abc123"
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"'abc123' ready"* ]]
+}

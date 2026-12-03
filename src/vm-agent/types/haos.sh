@@ -139,7 +139,7 @@ _wait_for_backup() {
 
         local found
         # grep for the slug in the JSON — no python3 needed
-        found=$(echo "$list_json" | grep -o '"slug":"'"${slug}"'"' | head -1)
+        found=$(echo "$list_json" | grep -o '"slug":"'"${slug}"'"' | head -1) || true
 
         if [[ -n "$found" ]]; then
             log "  ✓ Backup '$slug' ready"
