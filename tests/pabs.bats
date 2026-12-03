@@ -1934,3 +1934,19 @@ _agent_child() {
         [ "$(cat "$BATS_TEST_TMPDIR/removed-$keep")" = "$expected" ]
     done
 }
+
+# ---------------------------------------------------------------------------
+# A host that gives up on an agent
+# ---------------------------------------------------------------------------
+
+@test "section_vm_agents: the guest ends the agent before the host timeout does" {
+    make_agent_link
+    remote_bundle pabs-bundle-vm1-d.tar.zst
+
+    run_agent_section 'VM_AGENT_TIMEOUT=600'
+
+    [ "$status" -eq 0 ]
+    grep -qx 'timeout 690' "$CALLS"
+    grep -q "exec timeout -k 30 600 bash '/opt/pabs-agent/agent.sh' --bundle-output" "$CALLS"
+    grep -q "else exec bash '/opt/pabs-agent/agent.sh' --bundle-output" "$CALLS"
+}

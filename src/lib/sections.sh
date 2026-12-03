@@ -353,13 +353,23 @@ section_vm_agents() {
         mkdir -p "$local_dest"
 
         local agent_timeout="${VM_AGENT_TIMEOUT:-600}"
+        # Killing the local ssh leaves the agent running, so the guest gets the
+        # limit too. The host waits longer, so that the guest limit fires first
+        # and the agent can clean up.
+        local agent_cmd="bash '$agent_path' --bundle-output '$remote_prefix'"
+        local host_timeout=0
+        if [[ $agent_timeout -gt 0 ]]; then
+            host_timeout=$(( agent_timeout + 90 ))
+            agent_cmd="if timeout -k 1 1 true >/dev/null 2>&1; then exec timeout -k 30 $agent_timeout $agent_cmd; else exec $agent_cmd; fi"
+        fi
+
         local agent_stdout
         agent_stdout=$(
-            timeout "$agent_timeout" ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" \
-                "bash '$agent_path' --bundle-output '$remote_prefix'" 2>>"$LOG"
+            timeout "$host_timeout" ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" \
+                "$agent_cmd" 2>>"$LOG"
         ) || {
             local ssh_rc=$?
-            [[ $ssh_rc -eq 124 ]]                 && log "  ✗  [$label] Agent timed out after ${agent_timeout}s on $vm_host"                 || log "  ✗  [$label] Agent failed on $vm_host (exit ${ssh_rc})"
+            [[ $ssh_rc -eq 124 || $ssh_rc -eq 137 ]]                 && log "  ✗  [$label] Agent timed out after ${agent_timeout}s on $vm_host"                 || log "  ✗  [$label] Agent failed on $vm_host (exit ${ssh_rc})"
             # Log any stdout the agent produced before dying — helps diagnose failures
             if [[ -n "$agent_stdout" ]]; then
                 log "  [$label] Agent stdout before failure: $agent_stdout"
