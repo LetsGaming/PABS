@@ -16,6 +16,20 @@
 # =============================================================================
 
 # ---------------------------------------------------------------------------
+# offsite_encryption_mode
+# Prints none, symmetric or gpg-key: what offsite_sync does with this config.
+# ---------------------------------------------------------------------------
+offsite_encryption_mode() {
+    if [[ "${RCLONE_ENCRYPTION_METHOD:-}" == "gpg-key" && -n "${RCLONE_ENCRYPTION_RECIPIENT:-}" ]]; then
+        echo "gpg-key"
+    elif [[ -n "${RCLONE_ENCRYPTION_PASSWORD:-}" ]]; then
+        echo "symmetric"
+    else
+        echo "none"
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # _offsite_list_backups REMOTE_ROOT
 # Lists PABS archive filenames on the remote, sorted oldest-first.
 # Matches <DATE>.tar.zst and <DATE>.tar.zst.gpg
@@ -170,13 +184,10 @@ offsite_sync() {
     #                         public key. The private key needed to DECRYPT never
     #                         touches this host, which is the stronger model for
     #                         the "host is compromised / USB is lost" threat.
-    local enc_method="${RCLONE_ENCRYPTION_METHOD:-symmetric}"
-    local encrypted="false"
-    if [[ "$enc_method" == "gpg-key" && -n "${RCLONE_ENCRYPTION_RECIPIENT:-}" ]]; then
+    local enc_method encrypted="false"
+    enc_method=$(offsite_encryption_mode)
+    if [[ "$enc_method" != "none" ]]; then
         encrypted="true"
-    elif [[ -n "${RCLONE_ENCRYPTION_PASSWORD:-}" ]]; then
-        encrypted="true"
-        enc_method="symmetric"
     fi
 
     log "Offsite sync starting"

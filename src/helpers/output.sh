@@ -559,12 +559,10 @@ EOF
     #   <DATE>.tar.zst        plain
     #   <DATE>.tar.zst.gpg    GPG symmetric (AES-256) when a passphrase is set
     if [[ -n "${RCLONE_REMOTE:-}" ]]; then
-        local _enc_method="${RCLONE_ENCRYPTION_METHOD:-symmetric}"
-        local _is_encrypted="false"
-        if [[ "$_enc_method" == "gpg-key" && -n "${RCLONE_ENCRYPTION_RECIPIENT:-}" ]]; then
+        local _enc_method _is_encrypted="false"
+        _enc_method=$(offsite_encryption_mode)
+        if [[ "$_enc_method" != "none" ]]; then
             _is_encrypted="true"
-        elif [[ -n "${RCLONE_ENCRYPTION_PASSWORD:-}" ]]; then
-            _is_encrypted="true"; _enc_method="symmetric"
         fi
 
         local encryption_note=""

@@ -43,6 +43,7 @@ done
 source "$PABS_DIR/config.sh"
 source "$PABS_DIR/src/lib/backups.sh"
 source "$PABS_DIR/src/lib/ssh.sh"
+source "$PABS_DIR/src/lib/offsite.sh"
 source "$PABS_DIR/src/lib/usb_health.sh"
 source "$PABS_DIR/src/lib/host_health.sh"
 
@@ -195,8 +196,9 @@ elif ! command -v rclone &>/dev/null; then
     _fail "RCLONE_REMOTE is set but rclone is not installed (apt install rclone)"
 else
     # Encryption status
-    if [[ -n "${RCLONE_ENCRYPTION_PASSWORD:-}" ]]; then
-        _ok "Encryption: enabled (crypt remote)"
+    enc_mode=$(offsite_encryption_mode)
+    if [[ "$enc_mode" != "none" ]]; then
+        _ok "Encryption: enabled ($enc_mode)"
     else
         _warn "Encryption: disabled — provider can read your data (set RCLONE_ENCRYPTION_PASSWORD)"
     fi

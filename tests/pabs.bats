@@ -786,3 +786,18 @@ _source_preflight() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"[web.lan] Cannot connect"* ]]
 }
+
+# ---------------------------------------------------------------------------
+# Offsite encryption mode
+# ---------------------------------------------------------------------------
+
+@test "offsite_encryption_mode: gpg-key with a recipient, else passphrase, else none" {
+    strict_run "
+        source '$PABS_DIR/src/lib/offsite.sh'
+        offsite_encryption_mode
+        RCLONE_ENCRYPTION_PASSWORD=x; offsite_encryption_mode
+        RCLONE_ENCRYPTION_METHOD=gpg-key; offsite_encryption_mode
+        RCLONE_ENCRYPTION_RECIPIENT=a@example.com; offsite_encryption_mode"
+    [ "$status" -eq 0 ]
+    [ "$output" = $'none\nsymmetric\nsymmetric\ngpg-key' ]
+}
