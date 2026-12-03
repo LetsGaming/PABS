@@ -285,29 +285,34 @@ if [[ -z "\$ONLY_SECTION" || "\$ONLY_SECTION" == "vm-agents" ]]; then
         for bundle_dir in "\$BACKUP_DIR/vm-agents"/*/; do
             [[ -d "\$bundle_dir" ]] || continue
             label="\$(basename "\$bundle_dir")"
-            bundle_file="\$(find "\$bundle_dir" -maxdepth 1 -name '*.tar.zst' | head -1)"
-            notes_file="\$bundle_dir/restore-notes.txt"
+            # A Home Assistant bundle is a plain .tar. Its notes and extra paths
+            # are in the .meta archive next to it.
+            bundle_file="\$(find "\$bundle_dir" -maxdepth 1 \( -name '*.tar.zst' -o -name '*.tar' \) ! -name '*.meta.*' | sort | head -n 1)"
+            meta_file="\$(find "\$bundle_dir" -maxdepth 1 -name '*.meta.tar.*' | sort | head -n 1)"
 
             log ""
             log "  ── \$label ──"
-
-            if [[ -f "\$notes_file" ]]; then
-                log "  Restore notes:"
-                sed 's/^/    /' "\$notes_file"
-            fi
 
             if [[ -n "\$bundle_file" ]]; then
                 log "  Bundle: \$bundle_file"
                 log "  Inspect contents:  tar -tf \"\$bundle_file\""
                 log "  Extract to /tmp:   tar -C /tmp -xf \"\$bundle_file\""
+                notes_source="\$bundle_file"
+                [[ "\$bundle_file" == *.tar.zst ]] || notes_source="\$meta_file"
+                if [[ -n "\$notes_source" ]]; then
+                    log "  Restore notes:     tar -xOf \"\$notes_source\" ./restore-notes.txt"
+                fi
+                if [[ -n "\$meta_file" ]]; then
+                    log "  Extra paths:       tar -tf \"\$meta_file\""
+                fi
             else
-                log "  ⚠  No .tar.zst bundle found in \$bundle_dir"
+                log "  ⚠  No .tar.zst or .tar bundle found in \$bundle_dir"
             fi
         done
 
         log ""
         log "ℹ  Each bundle is self-contained. No PABS installation is required on the"
-        log "   recovery machine — just tar and the restore-notes.txt inside each bundle."
+        log "   recovery machine: just tar and the restore notes."
     fi
 fi
 
@@ -337,8 +342,8 @@ CONTENTS
   vm-ct-definitions/      — qm config / pct config exports for all VMs and CTs
   system-state/           — Disk layout, package lists, kernel, ZFS info
   vm-agents/              — Per-VM/CT agent bundles (Docker, HAOS, Minecraft, generic)
-                            Each subdirectory contains a .tar.zst bundle and a
-                            restore-notes.txt — no PABS required to restore.
+                            Each subdirectory holds one bundle (.tar.zst, or .tar
+                            for Home Assistant). No PABS required to restore.
   proxmox-restore.sh      — Interactive restore script (self-contained)
   MANIFEST.sha256         — SHA256 checksums of every file (verified pre-commit)
 
@@ -355,6 +360,8 @@ TO RESTORE A VM AGENT BUNDLE
     tar -tf vm-agents/<label>/<label>.tar.zst   # inspect contents
     tar -C /tmp -xf vm-agents/<label>/<label>.tar.zst  # extract
   Read restore-notes.txt inside the bundle for type-specific instructions.
+  A Home Assistant bundle is a .tar: upload it in the HA UI. Its notes are in
+  the .meta archive next to it.
 
 TO VERIFY INTEGRITY
 -------------------

@@ -2127,3 +2127,18 @@ restore_script() { run bash "$BACKUP/proxmox-restore.sh" "$@"; }
         ! grep -q 'DRY-RUN] rsync -a .* /etc/pve/' <<< "$output"
     done
 }
+
+@test "restore script: finds plain tar bundles and says how to read the notes" {
+    _make_restore_script
+    mkdir -p "$BACKUP/vm-agents/ha" "$BACKUP/vm-agents/web"
+    : > "$BACKUP/vm-agents/ha/pabs-bundle-ha-d.tar"
+    : > "$BACKUP/vm-agents/ha/pabs-bundle-ha-d.meta.tar.zst"
+    : > "$BACKUP/vm-agents/web/pabs-bundle-web-d.tar.zst"
+
+    restore_script --section vm-agents
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Bundle: "*"/ha/pabs-bundle-ha-d.tar"$'\n'* ]]
+    [[ "$output" == *"tar -xOf "*"/ha/pabs-bundle-ha-d.meta.tar.zst\" ./restore-notes.txt"* ]]
+    [[ "$output" == *"tar -xOf "*"/web/pabs-bundle-web-d.tar.zst\" ./restore-notes.txt"* ]]
+}
