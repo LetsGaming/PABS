@@ -1068,3 +1068,52 @@ _source_offsite() {
 
     [ "$(remote_days)" = "01 02 " ]
 }
+
+@test "_offsite_prune: never removes the new upload or the last complete one, and says so" {
+    _source_offsite
+    remote_archive 01 2
+    remote_archive 02 2
+    remote_archive 03 2
+    echo "2025-01-01_03-00-00.tar.zst" > "$BACKUP_ROOT/.offsite-last-complete"
+    RCLONE_KEEP_MAX=1
+    RCLONE_MAX_STORAGE_GB=3
+
+    run _offsite_prune remote:pabs "2025-01-03_03-00-00.tar.zst"
+
+    [ "$status" -eq 0 ]
+    [ "$(remote_days)" = "01 03 " ]
+    [[ "$output" == *"ALERT: "*"RCLONE_MAX_STORAGE_GB=3"* ]]
+}
+
+@test "_offsite_prune: the count limit removes the oldest unprotected archive" {
+    _source_offsite
+    local day
+    for day in 01 02 03 04; do remote_archive "$day"; done
+    echo "2025-01-01_03-00-00.tar.zst" > "$BACKUP_ROOT/.offsite-last-complete"
+    RCLONE_KEEP_MAX=3
+
+    _offsite_prune remote:pabs "2025-01-04_03-00-00.tar.zst"
+
+    [ "$(remote_days)" = "01 03 04 " ]
+}
+
+@test "offsite_sync: remembers the upload of a complete backup, not of an incomplete one" {
+    _source_offsite
+    RCLONE_REMOTE=remote:pabs
+    RCLONE_EXTRA_OPTS=""
+    LOCAL_STAGE_BASE="$BATS_TEST_TMPDIR/stage"
+    tar() { local a; for a in "$@"; do [[ "$a" != *.tar.zst ]] || echo x > "$a"; done; }
+
+    DATE=2025-01-01_03-00-00
+    FINAL_DIR="$BACKUP_ROOT/$DATE"
+    mkdir -p "$FINAL_DIR"
+    offsite_sync
+    [ "$(cat "$BACKUP_ROOT/.offsite-last-complete")" = "2025-01-01_03-00-00.tar.zst" ]
+
+    DATE=2025-01-02_03-00-00
+    FINAL_DIR="$BACKUP_ROOT/$DATE"
+    mkdir -p "$FINAL_DIR"
+    : > "$FINAL_DIR/INCOMPLETE"
+    offsite_sync
+    [ "$(cat "$BACKUP_ROOT/.offsite-last-complete")" = "2025-01-01_03-00-00.tar.zst" ]
+}

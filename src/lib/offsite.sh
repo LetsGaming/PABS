@@ -80,7 +80,9 @@ _offsite_file_sizes() {
 }
 
 # ---------------------------------------------------------------------------
-# _offsite_prune REMOTE_ROOT
+# _offsite_prune REMOTE_ROOT [NEW_UPLOAD]
+# NEW_UPLOAD and the archive named in $BACKUP_ROOT/.offsite-last-complete are
+# never pruned, even when that leaves the remote above a limit.
 # ---------------------------------------------------------------------------
 _offsite_prune() {
     local remote_root="$1"
@@ -108,19 +110,33 @@ _offsite_prune() {
         return 1
     }
 
+    local new_upload="${2:-}" last_complete=""
+    if [[ -f "$BACKUP_ROOT/.offsite-last-complete" ]]; then
+        last_complete=$(< "$BACKUP_ROOT/.offsite-last-complete")
+    fi
+
+    _is_protected() {
+        [[ "$1" == "$new_upload" || "$1" == "$last_complete" ]]
+    }
+
     # --- Count-based pruning: mark the oldest (count - keep_max) ---
     if [[ $keep_max -gt 0 && $count -gt $keep_max ]]; then
         local excess=$(( count - keep_max ))
         log "  Offsite: count $count > RCLONE_KEEP_MAX $keep_max — marking $excess for pruning"
-        for (( i=0; i<excess; i++ )); do
-            to_delete+=("${remote_backups[$i]}")
+        local name
+        for name in "${remote_backups[@]}"; do
+            [[ $excess -gt 0 ]] || break
+            _is_protected "$name" && continue
+            to_delete+=("$name")
+            excess=$(( excess - 1 ))
         done
     fi
 
     # --- Storage-cap pruning: use REAL per-file sizes, oldest-first ---
+    local -A size_of=()
+    local used_bytes=0 cap_bytes=0
     if [[ $max_gb -gt 0 ]]; then
-        local -A size_of=()
-        local line fsize used_bytes=0
+        local line fsize
         while IFS= read -r line; do
             fsize="${line%% *}"
             [[ "$fsize" =~ ^[0-9]+$ ]] || fsize=0
@@ -128,7 +144,7 @@ _offsite_prune() {
             used_bytes=$(( used_bytes + fsize ))
         done < <(_offsite_file_sizes "$remote_root")
 
-        local cap_bytes=$(( 10#$max_gb * 1073741824 ))
+        cap_bytes=$(( 10#$max_gb * 1073741824 ))
         log "  Offsite: remote usage $(_bytes_to_gb "$used_bytes")GB / ${max_gb}GB cap"
 
         # What the count rule marked is already on its way out.
@@ -141,7 +157,7 @@ _offsite_prune() {
             log "  Offsite: storage cap exceeded, marking oldest for pruning"
             for fname in "${remote_backups[@]}"; do
                 [[ $projected -gt $cap_bytes ]] || break
-                if ! _already_marked "$fname"; then
+                if ! _already_marked "$fname" && ! _is_protected "$fname"; then
                     to_delete+=("$fname")
                     projected=$(( projected - ${size_of[$fname]:-0} ))
                 fi
@@ -159,6 +175,18 @@ _offsite_prune() {
         to_delete=("${to_delete[@]}")
         survivors=$(( survivors + 1 ))
     done
+
+    if [[ $cap_bytes -gt 0 ]]; then
+        local kept_bytes=$used_bytes marked
+        for marked in ${to_delete[@]+"${to_delete[@]}"}; do
+            kept_bytes=$(( kept_bytes - ${size_of[$marked]:-0} ))
+        done
+        if [[ $kept_bytes -gt $cap_bytes ]]; then
+            local over="Offsite usage stays at $(_bytes_to_gb "$kept_bytes")GB, above RCLONE_MAX_STORAGE_GB=$max_gb. The newest upload, the last complete one and RCLONE_KEEP_MIN archives are never pruned. Raise the cap or reduce the backup size."
+            log_warn "$over"
+            dispatch_alert "$over"
+        fi
+    fi
 
     if [[ ${#to_delete[@]} -eq 0 ]]; then
         log "  Offsite: nothing to prune"
@@ -306,5 +334,10 @@ offsite_sync() {
 
     rm -f "$upload_file"
 
-    _offsite_prune "${RCLONE_REMOTE%/}"
+    if backup_is_complete "$FINAL_DIR"; then
+        printf '%s\n' "$upload_name" > "$BACKUP_ROOT/.offsite-last-complete" \
+            || log_warn "Offsite: could not record $upload_name as the last complete upload"
+    fi
+
+    _offsite_prune "${RCLONE_REMOTE%/}" "$upload_name"
 }
