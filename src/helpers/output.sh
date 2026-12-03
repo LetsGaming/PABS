@@ -31,7 +31,9 @@ generate_restore_script() {
 #
 # Usage:
 #   chmod +x proxmox-restore.sh
-#   ./proxmox-restore.sh [--dry-run] [--section SECTION]
+#   ./proxmox-restore.sh [--dry-run] [--section SECTION] [--force]
+#
+# A checksum failure stops the script. --force restores from the backup anyway.
 #
 # Sections: configs | vms | cron | firewall | ssh | packages | scripts | vm-agents
 # With no arguments: all sections run with interactive prompts.
@@ -42,10 +44,12 @@ set -euo pipefail
 BACKUP_DIR="\$(cd "\$(dirname "\$0")" && pwd)"
 DRY_RUN=false
 ONLY_SECTION=""
+FORCE=false
 
 while [[ \$# -gt 0 ]]; do
     case "\$1" in
         --dry-run)  DRY_RUN=true;         shift   ;;
+        --force)    FORCE=true;           shift   ;;
         --section)  ONLY_SECTION="\$2";  shift 2 ;;
         *)          echo "Unknown argument: \$1"; exit 1 ;;
     esac
@@ -69,8 +73,12 @@ log "=== Verifying backup integrity ==="
 if [[ -f "\$BACKUP_DIR/MANIFEST.sha256" ]]; then
     if ( cd "\$BACKUP_DIR" && sha256sum --check MANIFEST.sha256 ); then
         log "✓ All checksums OK"
+    elif \$FORCE; then
+        log "⚠  Checksum failures detected. Continuing because of --force."
     else
-        log "⚠  Checksum failures detected. Restore with caution."
+        log "✗  Checksum failures detected. Nothing was restored."
+        log "   To restore from this backup anyway, run again with --force."
+        exit 1
     fi
 else
     log "⚠  No MANIFEST.sha256 found — skipping integrity check"
@@ -351,6 +359,7 @@ TO RESTORE
 ----------
   chmod +x proxmox-restore.sh && ./proxmox-restore.sh
   (add --dry-run to preview; --section NAME for one section only)
+  It stops on a checksum failure. --force restores anyway.
 
   Sections: configs | vms | cron | firewall | ssh | packages | scripts | vm-agents
 

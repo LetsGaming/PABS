@@ -2142,3 +2142,19 @@ restore_script() { run bash "$BACKUP/proxmox-restore.sh" "$@"; }
     [[ "$output" == *"tar -xOf "*"/ha/pabs-bundle-ha-d.meta.tar.zst\" ./restore-notes.txt"* ]]
     [[ "$output" == *"tar -xOf "*"/web/pabs-bundle-web-d.tar.zst\" ./restore-notes.txt"* ]]
 }
+
+@test "restore script: a checksum failure stops the restore unless --force is given" {
+    _make_restore_script
+    echo data > "$BACKUP/etc/hosts"
+    ( cd "$BACKUP" && sha256sum etc/hosts > MANIFEST.sha256 )
+    echo damage >> "$BACKUP/etc/hosts"
+
+    restore_script --section vm-agents
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"VM / LXC agent bundles"* ]]
+    [[ "$output" == *"--force"* ]]
+
+    restore_script --section vm-agents --force
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"VM / LXC agent bundles"* ]]
+}
