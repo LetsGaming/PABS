@@ -1206,3 +1206,24 @@ _source_offsite() {
     [[ "${lines[0]}" == "OK "* ]]
     [[ "$output" == *"FAIL "*"DETECTED"* ]]
 }
+
+@test "offsite_sync: incomplete runs keep the previous archive while no complete upload is recorded" {
+    _source_offsite
+    RCLONE_REMOTE=remote:pabs
+    RCLONE_EXTRA_OPTS=""
+    RCLONE_KEEP_MAX=1
+    LOCAL_STAGE_BASE="$BATS_TEST_TMPDIR/stage"
+    tar() { local a; for a in "$@"; do [[ "$a" != *.tar.zst ]] || echo x > "$a"; done; }
+    remote_archive 01
+
+    local day
+    for day in 02 03; do
+        DATE="2025-01-${day}_03-00-00"
+        FINAL_DIR="$BACKUP_ROOT/$DATE"
+        mkdir -p "$FINAL_DIR"
+        : > "$FINAL_DIR/INCOMPLETE"
+        offsite_sync
+    done
+
+    [ "$(remote_days)" = "01 03 " ]
+}

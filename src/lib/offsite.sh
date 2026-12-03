@@ -338,6 +338,15 @@ offsite_sync() {
     if backup_is_complete "$FINAL_DIR"; then
         printf '%s\n' "$upload_name" > "$BACKUP_ROOT/.offsite-last-complete" \
             || log_warn "Offsite: could not record $upload_name as the last complete upload"
+    elif [[ ! -f "$BACKUP_ROOT/.offsite-last-complete" ]]; then
+        # Nothing is recorded as complete, so the newest earlier archive stands
+        # in for it, in this run and in later ones.
+        local previous
+        previous=$(_offsite_list_backups "${RCLONE_REMOTE%/}" | grep -vxF "$upload_name" | tail -1) || true
+        if [[ -n "$previous" ]]; then
+            printf '%s\n' "$previous" > "$BACKUP_ROOT/.offsite-last-complete" \
+                || log_warn "Offsite: could not record $previous as the archive to keep"
+        fi
     fi
 
     _offsite_prune "${RCLONE_REMOTE%/}" "$upload_name"
