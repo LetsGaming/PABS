@@ -76,7 +76,7 @@ These are never pruned, even when that leaves the remote above a limit:
 - the last archive of a complete backup (name stored in `BACKUP_ROOT/.offsite-last-complete`; while no complete upload is recorded, the newest earlier archive stands in),
 - the newest archives up to `RCLONE_KEEP_MIN`.
 
-When the cap cannot be met, PABS sends an alert. Pruning runs after the upload, so the remote needs room for what it holds plus the new archive.
+When the cap cannot be met, PABS sends an alert. Pruning runs after the upload. If the new archive would take the remote above `RCLONE_MAX_STORAGE_GB`, PABS first removes older archives until it fits. It keeps the last complete archive (or the newest one while none is recorded) and never goes below `RCLONE_KEEP_MIN`. Without a cap, the remote needs room for what it holds plus the new archive.
 
 **Free-tier sizing:**
 
