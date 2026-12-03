@@ -2158,3 +2158,15 @@ restore_script() { run bash "$BACKUP/proxmox-restore.sh" "$@"; }
     [ "$status" -eq 0 ]
     [[ "$output" == *"VM / LXC agent bundles"* ]]
 }
+
+@test "recovery playbook: does not claim that the configs section restores /etc/pve" {
+    stub_logger
+    SCRIPT_VERSION=test; FINAL_DIR="$BATS_TEST_TMPDIR/backup"; RCLONE_REMOTE=""
+    mkdir -p "$FINAL_DIR"
+    source "$PABS_DIR/src/helpers/output.sh"
+
+    generate_dr_playbook
+
+    ! grep -q 'configs.*APT sources, /etc/pve$' "$FINAL_DIR/DISASTER-RECOVERY.md"
+    grep -q 'etc-pve.tar' "$FINAL_DIR/DISASTER-RECOVERY.md"
+}

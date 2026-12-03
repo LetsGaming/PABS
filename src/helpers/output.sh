@@ -506,12 +506,15 @@ chmod +x proxmox-restore.sh
 ```
 
 Run sections in this order (or let the script run all with prompts):
-1. `configs`   — network, hosts, APT sources, /etc/pve
+1. `configs`   — network, hosts, resolv.conf, APT sources
 2. `firewall`
 3. `ssh`
 4. `cron`
 5. `packages`
 6. `scripts`
+
+No section restores `/etc/pve` as a whole. The `configs` section only prints how
+to take single files out of `etc-pve.tar`.
 
 ### Step 4: Reboot
 Reboot before starting the VM rebuild phase.
