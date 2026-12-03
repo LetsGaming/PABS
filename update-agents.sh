@@ -159,7 +159,7 @@ _update_agent() {
     # Dry-run: just show what rsync would transfer
     if $DRY_RUN; then
         log "[$label]   (dry-run) rsync --dry-run from $AGENT_SOURCE/ to $vm_host:$remote_dir/"
-        rsync --dry-run -av --delete \
+        rsync --dry-run -av --exclude=/config \
             -e "ssh ${ssh_opts[*]@Q}" \
             "$AGENT_SOURCE/" \
             "$ssh_user@$vm_host:$remote_dir/" \
@@ -177,7 +177,7 @@ _update_agent() {
     local copy_rc=0
 
     if $remote_has_rsync; then
-        rsync -a --delete \
+        rsync -a --exclude=/config \
             -e "ssh ${ssh_opts[*]@Q}" \
             "$AGENT_SOURCE/" \
             "$ssh_user@$vm_host:$remote_dir/" \

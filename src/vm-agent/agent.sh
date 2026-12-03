@@ -56,11 +56,12 @@ AGENT_VERSION="1.1"
 #       /config/ is the persistent HA host storage, not the add-on container).
 #   2. Fall back to /etc/pabs-agent/config for standard Linux VMs where the
 #       agent lives in /opt/pabs-agent/ and /etc/ is persistent.
+AGENT_ETC_CONFIG="${PABS_AGENT_ETC_CONFIG:-/etc/pabs-agent/config}"
 _AGENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -f "$_AGENT_DIR/config" ]]; then
     AGENT_CONFIG="$_AGENT_DIR/config"
 else
-    AGENT_CONFIG="/etc/pabs-agent/config"
+    AGENT_CONFIG="$AGENT_ETC_CONFIG"
 fi
 unset _AGENT_DIR
 STAGE_DIR=""
@@ -222,7 +223,7 @@ do_install() {
     local detected
     detected=$(detect_type)
 
-    # Always write the config next to the agent script itself.
+    # A new config goes next to the agent script itself.
     # AGENT_CONFIG was resolved at startup by checking if the file existed —
     # but at install time it doesn't exist yet, so that check fell back to
     # /etc/pabs-agent/config. We bypass that here and derive the path directly
@@ -230,6 +231,16 @@ do_install() {
     # all platforms (e.g. /config/.pabs-agent/config on HAOS).
     local install_config
     install_config="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config"
+
+    # A template next to the agent would shadow a config under /etc.
+    local existing
+    for existing in "$install_config" "$AGENT_ETC_CONFIG"; do
+        if [[ -f "$existing" ]]; then
+            log "Keeping the existing config: $existing"
+            log "Install complete."
+            return 0
+        fi
+    done
 
     log "Installing PABS agent — detected type: $detected"
     mkdir -p "$(dirname "$install_config")"

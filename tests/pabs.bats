@@ -1281,3 +1281,49 @@ _source_offsite() {
     grep -q -- '-o StrictHostKeyChecking=yes' "$CALLS"
     [ ! -e "$SB_ROOT" ]
 }
+
+# ---------------------------------------------------------------------------
+# Agent install and update
+# ---------------------------------------------------------------------------
+
+@test "install-agent: keeps the config next to the agent and copies without --delete" {
+    make_guest
+    echo 'EXTRA_PATHS="/opt/app"' > "$GUEST/config"
+
+    install_agent
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$GUEST/config")" = 'EXTRA_PATHS="/opt/app"' ]
+    grep -q '^rsync .*--exclude=/config' "$CALLS"
+    ! grep -q -- '--delete' "$CALLS"
+}
+
+@test "install-agent: writes no template over an /etc config, and --set edits that file" {
+    make_guest
+    echo 'EXTRA_PATHS="/opt/app"' > "$PABS_AGENT_ETC_CONFIG"
+    chmod 644 "$PABS_AGENT_ETC_CONFIG"
+
+    install_agent --set MC_KEEP_WEEKLY=2
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$GUEST/config" ]
+    [ "$(config_value "$PABS_AGENT_ETC_CONFIG" EXTRA_PATHS)" = "/opt/app" ]
+    [ "$(config_value "$PABS_AGENT_ETC_CONFIG" MC_KEEP_WEEKLY)" = "2" ]
+    [[ "$(uname -s)" != Linux ]] || [ "$(stat -c %a "$PABS_AGENT_ETC_CONFIG")" = "600" ]
+}
+
+@test "update-agents: keeps the guest config and copies without --delete" {
+    make_guest
+    cp -r "$PABS_DIR/src/vm-agent/." "$GUEST/"
+    echo 'EXTRA_PATHS="/opt/app"' > "$GUEST/config"
+    printf '\nVM_AGENTS=("vm1 192.0.2.1 root %s/agent.sh")\n' "$GUEST" >> "$APP/config.sh"
+
+    run bash "$APP/update-agents.sh"
+    [ "$status" -eq 0 ]
+    run bash "$APP/update-agents.sh" --dry-run
+    [ "$status" -eq 0 ]
+
+    [ "$(cat "$GUEST/config")" = 'EXTRA_PATHS="/opt/app"' ]
+    [ "$(grep -c '^rsync .*--exclude=/config' "$CALLS")" -eq 2 ]
+    ! grep -q -- '--delete' "$CALLS"
+}

@@ -15,7 +15,7 @@ AGENT_SOURCE="$SCRIPT_DIR/src/vm-agent"
 REMOTE_DIR=""          # resolved after argument parsing; see below
 SSH_KEY=""
 SSH_PORT=""
-PABS_KNOWN_HOSTS="/root/.ssh/pabs_known_hosts"
+PABS_KNOWN_HOSTS="${PABS_KNOWN_HOSTS:-/root/.ssh/pabs_known_hosts}"
 
 # StrictHostKeyChecking=accept-new is trust-on-first-use (TOFU): the first
 # connection to each host is accepted and its key pinned into the dedicated
@@ -211,7 +211,7 @@ set +e
 
 if $REMOTE_HAS_RSYNC; then
     COPY_OUTPUT="$(
-        rsync -a --delete \
+        rsync -a --exclude=/config \
             -e "ssh ${SSH_OPTS[*]@Q}" \
             "$AGENT_SOURCE/" \
             "$TARGET:$REMOTE_DIR/" 2>&1
@@ -278,11 +278,7 @@ fi
 # ---------------------------------------------------------------------------
 
 if [[ ${#SET_VARS[@]} -gt 0 ]]; then
-    # The agent resolves its config file relative to its own directory first
-    # (see agent.sh AGENT_CONFIG resolution). Match that logic here so --set
-    # writes to the same file the agent will actually read.
-    AGENT_CONFIG="$REMOTE_DIR/config"
-    log "Applying config overrides to $AGENT_CONFIG ..."
+    log "Applying config overrides ..."
 
     for kv in "${SET_VARS[@]}"; do
         local_key="${kv%%=*}"
@@ -299,7 +295,10 @@ if [[ ${#SET_VARS[@]} -gt 0 ]]; then
 
         # shellcheck disable=SC2087  # intentional: config key/value expand client-side
         ssh "${SSH_OPTS[@]}" "$TARGET" "bash -s" << SSHEOF
-CONFIG="$AGENT_CONFIG"
+# The file the agent reads: next to it, else under /etc (see agent.sh).
+CONFIG="$REMOTE_DIR/config"
+ETC_CONFIG="\${PABS_AGENT_ETC_CONFIG:-/etc/pabs-agent/config}"
+if [[ ! -f "\$CONFIG" && -f "\$ETC_CONFIG" ]]; then CONFIG="\$ETC_CONFIG"; fi
 KEY="$local_key"
 NEW_LINE="${local_key}=\"${val_escaped}\""
 if grep -qE "^[[:space:]]*#?[[:space:]]*${local_key}[[:space:]]*=" "\$CONFIG" 2>/dev/null; then
@@ -307,6 +306,7 @@ if grep -qE "^[[:space:]]*#?[[:space:]]*${local_key}[[:space:]]*=" "\$CONFIG" 2>
 else
     printf '\n# Set by install-agent.sh\n%s\n' "\${NEW_LINE}" >> "\$CONFIG"
 fi
+chmod 600 "\$CONFIG"
 SSHEOF
     done
 

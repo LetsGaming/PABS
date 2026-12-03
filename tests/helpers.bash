@@ -177,3 +177,41 @@ remote_days() {
         printf '%s ' "${f:8:2}"
     done
 }
+
+# make_guest
+# A throwaway copy of the host scripts in $APP, and a "guest" that is a local
+# folder: ssh runs its command here, rsync copies into $GUEST. Every ssh and
+# rsync call is recorded in $CALLS.
+make_guest() {
+    export APP="$BATS_TEST_TMPDIR/app"
+    export GUEST="$BATS_TEST_TMPDIR/guest"
+    export CALLS="$BATS_TEST_TMPDIR/calls"
+    export PABS_KNOWN_HOSTS="$BATS_TEST_TMPDIR/ssh/known_hosts"
+    export PABS_AGENT_ETC_CONFIG="$BATS_TEST_TMPDIR/etc-agent-config"
+    mkdir -p "$APP" "$GUEST"
+    cp -r "$PABS_DIR/install-agent.sh" "$PABS_DIR/update-agents.sh" "$PABS_DIR/src" "$APP/"
+    cp "$PABS_DIR/config.template.sh" "$APP/config.sh"
+
+    ssh() {
+        printf 'ssh %s\n' "$*" >> "$CALLS"
+        if [[ "${*: -1}" == "bash -s" ]]; then bash -s; else bash -c "${*: -1}"; fi
+    }
+    rsync() {
+        printf 'rsync %s\n' "$*" >> "$CALLS"
+        local src="${*: -2:1}" dst="${*: -1}"
+        dst="${dst#*:}"
+        if [[ "$*" == *--delete* && "$*" != *--exclude=/config* ]]; then rm -f "$dst/config"; fi
+        mkdir -p "$dst"
+        cp -a "$src." "$dst"
+    }
+    apt-get() { :; }
+    apk() { :; }
+    ssh-keygen() { printf 'ssh-keygen %s\n' "$*" >> "$CALLS"; }
+    ssh-keyscan() { printf 'ssh-keyscan %s\n' "$*" >> "$CALLS"; }
+    export -f ssh rsync apt-get apk ssh-keygen ssh-keyscan
+}
+
+install_agent() { run bash "$APP/install-agent.sh" root@192.0.2.1 --dir "$GUEST" "$@"; }
+
+# config_value FILE KEY: what a script that sources FILE sees.
+config_value() { bash -c '. "$1" >/dev/null; printf "%s" "${!2-}"' _ "$1" "$2"; }
