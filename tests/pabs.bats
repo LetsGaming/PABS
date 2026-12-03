@@ -1950,3 +1950,29 @@ _agent_child() {
     grep -q "exec timeout -k 30 600 bash '/opt/pabs-agent/agent.sh' --bundle-output" "$CALLS"
     grep -q "else exec bash '/opt/pabs-agent/agent.sh' --bundle-output" "$CALLS"
 }
+
+@test "docker: an interrupted quiesced copy restarts the containers" {
+    mkdir -p "$BATS_TEST_TMPDIR/vol"
+    local sig
+    for sig in TERM PIPE; do
+        : > "$BATS_TEST_TMPDIR/docker-calls"
+        strict_run "
+            export PABS_AGENT_ETC_CONFIG='$BATS_TEST_TMPDIR/none'
+            source '$PABS_DIR/src/vm-agent/agent.sh'
+            STAGE_DIR='$BATS_TEST_TMPDIR/agent-stage'; mkdir -p \"\$STAGE_DIR\"
+            DOCKER_QUIESCE_STACKS=true
+            source '$PABS_DIR/src/vm-agent/types/docker.sh'
+            docker() {
+                case \"\$1\" in
+                    volume) echo '$BATS_TEST_TMPDIR/vol' ;;
+                    ps)     echo c1 ;;
+                    *)      echo \"\$1\" >> '$BATS_TEST_TMPDIR/docker-calls' ;;
+                esac
+            }
+            rsync() { kill -$sig \$\$; }
+            _backup_named_volume db_data"
+
+        [ "$status" -ne 0 ]
+        [ "$(cat "$BATS_TEST_TMPDIR/docker-calls")" = $'stop\nstart' ]
+    done
+}

@@ -73,6 +73,8 @@ _skipped_volumes=()
 _handled_volumes=()
 _hot_volume_count=0
 _notes=()
+# Containers stopped for a quiesced copy and not yet started again
+_quiesced=()
 
 # Older agent.sh versions don't define notify_host — degrade to a no-op so a
 # partially-updated VM never crashes mid-backup under set -e.
@@ -367,6 +369,23 @@ _volume_decision() {
     echo "include default policy: all named volumes"
 }
 
+_restart_quiesced() {
+    local vol="$1"
+    [[ ${#_quiesced[@]} -gt 0 ]] || return 0
+    if docker start "${_quiesced[@]}" >/dev/null 2>&1; then
+        log "  Restarted ${#_quiesced[@]} container(s) after copying '$vol'"
+    else
+        log_err "  Failed to restart container(s) for '$vol' — check: docker ps -a"
+        notify_host "docker: container restart FAILED after quiesced copy of volume '$vol' — check the VM (docker ps -a)"
+    fi
+    _quiesced=()
+}
+
+# Called from the agent's cleanup, also when the run is interrupted.
+handler_cleanup() {
+    _restart_quiesced "(interrupted run)"
+}
+
 # _copy_volume VOL MOUNTPOINT SIZE_MB
 # Stages the volume data, handling copy consistency (BUG-02): a live copy of
 # a running database's data directory can be torn and unrestorable even
@@ -380,7 +399,6 @@ _copy_volume() {
     mapfile -t writers < <(docker ps -q --filter "volume=$vol" 2>/dev/null || true)
 
     local consistency="cold copy (no running containers were using this volume)"
-    local -a stopped=()
     if [[ ${#writers[@]} -gt 0 ]]; then
         local writer_names
         writer_names=$(docker ps --filter "volume=$vol" --format '{{.Names}}' 2>/dev/null \
@@ -388,10 +406,12 @@ _copy_volume() {
 
         if [[ "$DOCKER_QUIESCE_STACKS" == "true" ]]; then
             log "  Quiescing ${#writers[@]} container(s) using '$vol': $writer_names"
+            # Recorded first: an interrupted or failed stop may have stopped some.
+            _quiesced=("${writers[@]}")
             if docker stop -t "$DOCKER_QUIESCE_STOP_TIMEOUT" "${writers[@]}" >/dev/null 2>&1; then
-                stopped=("${writers[@]}")
                 consistency="cold copy (containers stopped during copy: $writer_names)"
             else
+                _restart_quiesced "$vol"
                 log_warn "  Could not stop container(s) for '$vol' — copying HOT instead"
                 consistency="HOT copy (quiesce failed; running during copy: $writer_names)"
                 : $(( _hot_volume_count++ ))
@@ -407,14 +427,7 @@ _copy_volume() {
 
     # Restart everything we stopped — unconditionally, even if the copy
     # itself reported problems. A backup must never leave the stack down.
-    if [[ ${#stopped[@]} -gt 0 ]]; then
-        if docker start "${stopped[@]}" >/dev/null 2>&1; then
-            log "  Restarted ${#stopped[@]} container(s) after copying '$vol'"
-        else
-            log_err "  Failed to restart container(s) for '$vol' — check: docker ps -a"
-            notify_host "docker: container restart FAILED after quiesced copy of volume '$vol' — check the VM (docker ps -a)"
-        fi
-    fi
+    _restart_quiesced "$vol"
 
     if [[ "$result" == "failed" ]]; then
         _notes+=("Volume '$vol' (${size_mb}MB): copy FAILED, its data in this bundle is incomplete")

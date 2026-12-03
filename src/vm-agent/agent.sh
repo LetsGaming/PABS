@@ -81,10 +81,21 @@ die()      { echo "[pabs-agent] FATAL: $*" >&2; exit 1; }
 # -----------------------------------------------------------------------------
 
 _cleanup() {
+    # The host may be gone and the pipe closed: no write may end this half way.
+    trap '' PIPE
+    trap - ERR
+    set +e
+    # A type handler defines this to undo what it changed on the system.
+    if declare -F handler_cleanup >/dev/null; then handler_cleanup; fi
     if [[ -n "$STAGE_DIR" && -d "$STAGE_DIR" ]]; then rm -rf "$STAGE_DIR"; fi
     if [[ -n "$BUNDLE_TMP" ]]; then rm -f "$BUNDLE_TMP"; fi
 }
 trap _cleanup EXIT
+# Without these a signal ends bash and the EXIT trap may not run.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 141' PIPE
+trap 'exit 143' TERM
 
 # -----------------------------------------------------------------------------
 # STAGING HELPERS  (used by all type handlers)
