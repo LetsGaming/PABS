@@ -111,23 +111,27 @@ dispatch_alert() {
 # Lock — prevents concurrent runs
 # ---------------------------------------------------------------------------
 
+LOCK_HELD=false
+
+# The lock file is never deleted: a run that removes it lets the next one lock
+# a new file while the first still holds the old one.
 acquire_lock() {
     mkdir -p "$LOCAL_STAGE_BASE"
-    exec 9>"$LOCK_FILE"
-    # Mark the lock fd close-on-exec so child processes (pvs, vgs, lvs,
-    # vgcfgbackup, etc.) don't inherit it and emit "leaked fd" warnings.
-    python3 -c \
-        'import fcntl; fcntl.fcntl(9, fcntl.F_SETFD, fcntl.fcntl(9, fcntl.F_GETFD) | fcntl.FD_CLOEXEC)' \
-        2>/dev/null || true
+    exec 9>>"$LOCK_FILE"
     if ! flock -n 9; then
-        echo "Another backup is already running (lock: $LOCK_FILE). Aborting." >&2
+        # The traps clean up after the run that owns the lock, not this one.
+        trap - ERR EXIT
+        log "Another backup is already running (lock: $LOCK_FILE). Aborting."
+        dispatch_alert "SKIPPED: another backup is still running, this run did not start."
         exit 1
     fi
+    LOCK_HELD=true
 }
 
 release_lock() {
+    [[ "$LOCK_HELD" == "true" ]] || return 0
     flock -u 9 2>/dev/null || true
-    rm -f "$LOCK_FILE"
+    LOCK_HELD=false
 }
 
 # ---------------------------------------------------------------------------
@@ -152,8 +156,7 @@ _on_exit() {
 }
 
 # Signal handler — fires on Ctrl-C / kill even during the atomic-commit window
-# where the ERR/EXIT trap is intentionally detached. Without this, an interrupt
-# there would leave $LOCK_FILE behind and block the next run. A half-written USB
+# where the ERR/EXIT trap is intentionally detached. A half-written USB
 # commit always lives under a .tmp suffix, so it is never mistaken for a complete
 # backup; we remove staging and any orphaned .tmp, release the lock, then exit.
 _on_signal() {

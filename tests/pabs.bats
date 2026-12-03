@@ -801,3 +801,58 @@ _source_preflight() {
     [ "$status" -eq 0 ]
     [ "$output" = $'none\nsymmetric\nsymmetric\ngpg-key' ]
 }
+
+# ---------------------------------------------------------------------------
+# Run lock
+# ---------------------------------------------------------------------------
+
+# Prelude for a child shell that sources core.sh with alerts captured.
+_core_child() {
+    echo "
+        LOCAL_STAGE_BASE='$BATS_TEST_TMPDIR/stage'; LOG='$BATS_TEST_TMPDIR/log'
+        LOCK_FILE=\"\$LOCAL_STAGE_BASE/.backup.lock\"; WARNINGS=0; ERRORS=0
+        source '$PABS_DIR/src/lib/core.sh'
+        dispatch_alert() { echo \"ALERT: \$*\"; }"
+}
+
+@test "acquire_lock: a rejected run alerts once and keeps the lock file" {
+    mkdir -p "$BATS_TEST_TMPDIR/stage"
+    echo owner > "$BATS_TEST_TMPDIR/stage/.backup.lock"
+    strict_run "$(_core_child)
+        flock() { return 1; }
+        acquire_lock"
+    [ "$status" -eq 1 ]
+    [ "$(grep -c '^ALERT:' <<< "$output")" -eq 1 ]
+    [[ "$output" == *"ALERT: SKIPPED"* ]]
+    [ "$(cat "$BATS_TEST_TMPDIR/stage/.backup.lock")" = "owner" ]
+}
+
+@test "release_lock: keeps the lock file after the owner finishes" {
+    strict_run "$(_core_child)
+        flock() { return 0; }
+        acquire_lock
+        release_lock"
+    [ "$status" -eq 0 ]
+    [ -f "$BATS_TEST_TMPDIR/stage/.backup.lock" ]
+}
+
+@test "release_lock: does nothing in a run that never took the lock" {
+    strict_run "$(_core_child)
+        flock() { echo FLOCK; }
+        release_lock"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "lock_is_held: true only while a process holds the lock, not for a leftover file" {
+    command -v flock >/dev/null || skip "needs flock"
+    local lock="$BATS_TEST_TMPDIR/lock"
+    : > "$lock"
+    strict_run "
+        source '$PABS_DIR/src/lib/backups.sh'
+        if lock_is_held '$lock'; then echo held; else echo free; fi
+        exec 7>>'$lock'; flock -n 7
+        if lock_is_held '$lock'; then echo held; else echo free; fi"
+    [ "$status" -eq 0 ]
+    [ "$output" = $'free\nheld' ]
+}

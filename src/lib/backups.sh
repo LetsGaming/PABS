@@ -5,6 +5,13 @@
 # Depends on nothing, so backup.sh and pabs-status.sh can both source it.
 # =============================================================================
 
+# True while another process holds the lock on FILE. The file itself stays
+# behind after every run, so its presence says nothing.
+lock_is_held() {
+    [[ -e "$1" ]] || return 1
+    ! ( exec 8<"$1" && flock -n 8 ) 2>/dev/null
+}
+
 # Prints every committed backup directory under ROOT, oldest first. Only
 # date-named directories count: rotation and purge delete what this returns.
 list_backup_dirs() {
