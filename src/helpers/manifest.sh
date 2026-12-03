@@ -83,8 +83,21 @@ extend_manifest_on_usb() {
     return 0
 }
 
+# Without this the check reads the copy just written from memory, not from the
+# drive. dd with count=0 only advises the kernel to drop the file's pages, which
+# works on clean pages, hence the sync first.
+_drop_page_cache() {
+    local file
+    sync
+    while IFS= read -r -d '' file; do
+        dd if="$file" iflag=nocache count=0 status=none 2>/dev/null \
+            || log_warn "Could not drop ${file#"$1"/} from the page cache"
+    done < <(find "$1" -type f -print0)
+}
+
 verify_manifest_on_usb() {
     log "Re-verifying manifest on USB..."
+    _drop_page_cache "$FINAL_DIR"
     if ( cd "$FINAL_DIR" && sha256sum --quiet --check MANIFEST.sha256 2>>"$LOG" ); then
         log "  ✓ USB transfer integrity verified"
     else

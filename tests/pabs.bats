@@ -1141,3 +1141,24 @@ _source_offsite() {
     [ -z "$(ls -A "$REMOTE")" ]
     grep -q 'verification FAILED' "$SB_ALERTS"
 }
+
+@test "verify_manifest_on_usb: drops each file from the page cache before reading it" {
+    _source_manifest
+    FINAL_DIR="$BATS_TEST_TMPDIR/final"
+    mkdir -p "$FINAL_DIR/sub"
+    echo a > "$FINAL_DIR/one"
+    echo b > "$FINAL_DIR/sub/two words"
+    ( cd "$FINAL_DIR" && sha256sum ./one "./sub/two words" > MANIFEST.sha256 )
+    local calls="$BATS_TEST_TMPDIR/calls"
+    sync()      { echo sync >> "$calls"; }
+    dd()        { echo "dd $*" >> "$calls"; }
+    sha256sum() { echo check >> "$calls"; command sha256sum "$@"; }
+
+    verify_manifest_on_usb
+
+    [ "$(head -1 "$calls")" = "sync" ]
+    [ "$(tail -1 "$calls")" = "check" ]
+    grep -qF "dd if=$FINAL_DIR/one iflag=nocache count=0" "$calls"
+    grep -qF "dd if=$FINAL_DIR/sub/two words iflag=nocache count=0" "$calls"
+    [ "$(grep -c '^dd ' "$calls")" -eq 3 ]
+}
