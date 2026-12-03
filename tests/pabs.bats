@@ -1663,3 +1663,29 @@ _wizard_run() {
     [ "${lines[0]}" = "$AGENT_BASE/pabs-bundle-vm-d.tar.zst" ]
     grep -q 'Generic backup complete' "$AGENT_LOG"
 }
+
+# ---------------------------------------------------------------------------
+# Docker, Home Assistant and Minecraft handlers
+# ---------------------------------------------------------------------------
+
+# Prelude for a strict shell that sources one agent type handler.
+_handler_child() {
+    echo "
+        log() { echo \"\$*\"; }; log_warn() { echo \"WARN \$*\"; }; log_err() { echo \"ERR \$*\"; }
+        die() { echo \"DIE \$*\"; exit 1; }
+        notify_host() { echo \"NOTICE \$*\"; }
+        stage_path() { echo \"STAGE \$1\"; }
+        STAGE_DIR='$BATS_TEST_TMPDIR/stage'
+        source '$PABS_DIR/src/vm-agent/types/$1.sh'"
+}
+
+@test "docker _backup_portainer: no portainer volume does not abort the backup" {
+    strict_run "$(_handler_child docker)
+        docker() { [[ \"\$1 \$2\" != 'volume ls' ]] || echo app_data; }
+        PORTAINER_TOKEN=''; DOCKER_SEARCH_PATHS='$BATS_TEST_TMPDIR/none'
+        _backup_portainer
+        echo reached"
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *reached* ]]
+}

@@ -186,7 +186,7 @@ _backup_portainer() {
 
     # Back up Portainer's own data volume first (contains all its config/stacks DB)
     local portainer_vol
-    portainer_vol=$(docker volume ls --format '{{.Name}}' 2>/dev/null | grep -i portainer | head -1)
+    portainer_vol=$(docker volume ls --format '{{.Name}}' 2>/dev/null | grep -i portainer | head -1) || true
     if [[ -n "$portainer_vol" ]]; then
         _backup_named_volume "$portainer_vol" "force"
         _notes+=("Portainer data volume '$portainer_vol' backed up")
