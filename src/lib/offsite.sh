@@ -324,7 +324,7 @@ offsite_sync() {
             | zstd -3 -T0 -q -c \
             | _offsite_write_archive "$enc_method" "$upload_file"
     ) 2>>"$LOG"; then
-        log_err "Offsite: failed to create the archive — skipping upload"
+        log_err "Offsite: failed to create the archive, skipping upload"
         rm -f "$upload_file"
         return 0
     fi

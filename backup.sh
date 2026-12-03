@@ -343,6 +343,6 @@ fi
 # A clean success is no reason to send mail.
 mail_mode=no-mail
 [[ ${#RUN_NOTICES[@]} -eq 0 ]] || mail_mode=""
-dispatch_alert "SUCCESS — backup $DATE complete. Size: $BACKUP_SIZE. Warnings: $WARNINGS$alert_suffix" "$mail_mode"
+dispatch_alert "SUCCESS: backup $DATE complete. Size: $BACKUP_SIZE. Warnings: $WARNINGS$alert_suffix" "$mail_mode"
 
 exit 0
