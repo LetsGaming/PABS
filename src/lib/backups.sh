@@ -54,3 +54,6 @@ newest_complete_backup() {
 
 # Prints the USB transfers that never reached the final rename.
 list_interrupted_transfers() { _list_dated_dirs "$1" ".tmp"; }
+
+# Prints the backups set aside after they failed verification on the USB.
+list_bad_backups() { _list_dated_dirs "$1" ".bad"; }

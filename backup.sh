@@ -282,7 +282,12 @@ sync
 
 # Belt-and-suspenders: re-verify the manifest against what landed on USB.
 # This now also covers the generated docs appended above.
-verify_manifest_on_usb
+if ! verify_manifest_on_usb; then
+    set_aside_bad_backup
+    release_lock
+    trap - ERR EXIT
+    exit 1
+fi
 
 # Offsite sync — runs only if RCLONE_REMOTE is configured, non-fatal on failure
 offsite_sync

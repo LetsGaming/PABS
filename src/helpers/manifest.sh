@@ -89,8 +89,20 @@ verify_manifest_on_usb() {
         log "  ✓ USB transfer integrity verified"
     else
         log_err "Manifest verification FAILED on USB. Backup may be corrupt — do not rely on it."
-        dispatch_alert "USB write verification FAILED for backup $DATE. Backup may be corrupt."
+        dispatch_alert "USB write verification FAILED for backup $DATE. It is kept as $DATE.bad. No offsite upload and no rotation."
+        return 1
     fi
+}
+
+# Renames the new backup to <date>.bad so that nothing treats it as a restore
+# point. Only the latest one is kept.
+set_aside_bad_backup() {
+    local dir
+    while IFS= read -r dir; do
+        rm -rf "$dir"
+    done < <(list_bad_backups "$BACKUP_ROOT")
+    mv "$FINAL_DIR" "$FINAL_DIR.bad"
+    log "  Backup set aside: $FINAL_DIR.bad"
 }
 
 # A run that lost power during the USB transfer leaves <date>.tmp behind. Call

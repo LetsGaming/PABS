@@ -1117,3 +1117,27 @@ _source_offsite() {
     offsite_sync
     [ "$(cat "$BACKUP_ROOT/.offsite-last-complete")" = "2025-01-01_03-00-00.tar.zst" ]
 }
+
+# ---------------------------------------------------------------------------
+# Failed USB verification
+# ---------------------------------------------------------------------------
+
+@test "backup.sh: a failed USB verification sets the backup aside, with no upload and no rotation" {
+    make_sandbox
+    stub_rclone
+    sandbox_config 'KEEP_BACKUPS=1'
+    sandbox_config 'RCLONE_REMOTE="remote:pabs"'
+    sandbox_backup 2025-01-01_03-00-00
+    sandbox_backup 2025-01-02_03-00-00.bad
+    export SB_CORRUPT=1
+
+    run_backup
+
+    [ "$status" -eq 1 ]
+    [ -d "$SB_ROOT/2025-01-01_03-00-00" ]
+    [ ! -e "$SB_ROOT/2025-01-02_03-00-00.bad" ]
+    [ "$(find "$SB_ROOT" -mindepth 1 -maxdepth 1 -type d -name '*.bad' | wc -l)" -eq 1 ]
+    [ "$(find "$SB_ROOT" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 2 ]
+    [ -z "$(ls -A "$REMOTE")" ]
+    grep -q 'verification FAILED' "$SB_ALERTS"
+}

@@ -68,7 +68,8 @@ STUBS
 }
 
 # Appends one line to the sandbox config.sh.
-sandbox_config() { printf '%s\n' "$1" >> "$SB/app/config.sh"; }
+# config.template.sh ends without a newline.
+sandbox_config() { printf '\n%s\n' "$1" >> "$SB/app/config.sh"; }
 
 stub_system() {
     curl()       { printf '%s\n' "$*" >> "$SB_ALERTS"; }
