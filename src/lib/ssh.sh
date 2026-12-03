@@ -4,8 +4,7 @@
 # =============================================================================
 
 # vm_ssh_opts LABEL
-# Fills the array VM_SSH_OPTS with the options for that agent. They are valid
-# for both ssh and scp.
+# Fills the array VM_SSH_OPTS with the ssh options for that agent.
 vm_ssh_opts() {
     # Shell variable names allow neither "-" nor ".", both valid in a label.
     local key_var="VM_SSH_KEY_${1//[^A-Za-z0-9_]/_}"
@@ -24,4 +23,20 @@ vm_ssh_opts() {
     if [[ -n "$key" ]]; then
         VM_SSH_OPTS+=(-i "$key")
     fi
+}
+
+# vm_scp_opts
+# Fills the array VM_SCP_OPTS from VM_SSH_OPTS. scp reads -p as "preserve
+# times", so a port given that way becomes -o Port=N.
+vm_scp_opts() {
+    local i opt
+    VM_SCP_OPTS=()
+    for (( i = 0; i < ${#VM_SSH_OPTS[@]}; i++ )); do
+        opt="${VM_SSH_OPTS[i]}"
+        case "$opt" in
+            -p)       i=$(( i + 1 )); VM_SCP_OPTS+=(-o "Port=${VM_SSH_OPTS[i]:-}") ;;
+            -p[0-9]*) VM_SCP_OPTS+=(-o "Port=${opt#-p}") ;;
+            *)        VM_SCP_OPTS+=("$opt") ;;
+        esac
+    done
 }

@@ -185,7 +185,8 @@ _update_agent() {
             || copy_rc=$?
     else
         log_warn "[$label] rsync not available on remote — falling back to scp"
-        scp -q -r "${ssh_opts[@]}" "$AGENT_SOURCE/." "$ssh_user@$vm_host:$remote_dir/" \
+        vm_scp_opts
+        scp -q -r "${VM_SCP_OPTS[@]}" "$AGENT_SOURCE/." "$ssh_user@$vm_host:$remote_dir/" \
             2>&1 | sed "s/^/[$label]   /" \
             || copy_rc=$?
     fi

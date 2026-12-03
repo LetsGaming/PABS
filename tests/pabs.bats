@@ -1242,3 +1242,21 @@ _source_offsite() {
     [ -d "$SB_ROOT/2025-01-01_03-00-00" ]
     [ -d "$SB_ROOT/2025-01-02_03-00-00" ]
 }
+
+@test "update-agents: the scp fallback passes a -p port as a Port option" {
+    local app="$BATS_TEST_TMPDIR/app"
+    mkdir -p "$app"
+    cp -r "$PABS_DIR/update-agents.sh" "$PABS_DIR/src" "$app/"
+    printf '%s\n' 'VM_AGENTS=("vm1 192.0.2.1 root /opt/pabs-agent/agent.sh")' \
+        'VM_AGENT_SSH_OPTS=(-p 2222 -o BatchMode=yes)' > "$app/config.sh"
+    export CALLS="$BATS_TEST_TMPDIR/calls"
+    ssh() { [[ "$*" != *"command -v rsync"* ]]; }
+    scp() { echo "$*" >> "$CALLS"; }
+    export -f ssh scp
+
+    run bash "$app/update-agents.sh"
+
+    [ "$status" -eq 0 ]
+    grep -q -- '-o Port=2222 -o BatchMode=yes' "$CALLS"
+    ! grep -qE -- '(^| )-p ' "$CALLS"
+}
