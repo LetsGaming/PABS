@@ -711,3 +711,13 @@ _source_preflight() {
     [ -s "$base/pabs-bundle-test.tar.zst" ]
     [ -z "$(find "$base" -maxdepth 1 \( -name 'pabs-agent-*' -o -name '*.tmp' \))" ]
 }
+
+# ---------------------------------------------------------------------------
+# VM agent: sourcing for tests
+# ---------------------------------------------------------------------------
+
+@test "agent: sourcing agent.sh defines the helpers without running a backup" {
+    strict_run "source '$PABS_DIR/src/vm-agent/agent.sh'; declare -F stage_path"
+    [ "$status" -eq 0 ]
+    [ "$output" = "stage_path" ]
+}
