@@ -130,44 +130,45 @@ have $(( available_kb / 1024 ))MB free. Adjust LOCAL_STAGE_BASE in config.sh."
     log "Local stage space OK ($(( available_kb / 1024 ))MB available on $stage_dev)"
 }
 
+_usb_free_kb() {
+    df -k "$USB_MOUNT" | awk 'NR==2{print $4}'
+}
+
+# Early warning only. It runs on an estimate, so it must not delete anything.
 check_usb_space() {
-    local needed_kb
-    needed_kb=$(_estimate_backup_kb)
-    local needed_with_margin=$(( needed_kb * 12 / 10 ))
+    local needed_kb available_kb
+    needed_kb=$(( $(_estimate_backup_kb) * 12 / 10 ))
+    available_kb=$(_usb_free_kb)
 
-    local available_kb
-    available_kb=$(df -k "$USB_MOUNT" | awk 'NR==2{print $4}')
-
-    if [[ $available_kb -lt $needed_with_margin ]]; then
-        # Try to recover space by purging the oldest completed backup —
-        # but never if it's the last one (always keep at least one restore point).
-        #
-        # DELIBERATE TRADEOFF (audit BUG-07): this purge runs BEFORE the new
-        # backup is proven, so the number of restore points is temporarily
-        # reduced by one until the new run commits and verifies. It cannot be
-        # deferred to post-commit — the space must exist before the USB
-        # transfer can start. Two safety floors bound the risk:
-        #   1. the last remaining backup is never purged (die below), and
-        #   2. regular rotation (rotate_old_backups) still runs post-commit only.
-        # If this alert fires regularly, lower KEEP_BACKUPS or use a larger drive.
-        mapfile -t existing < <(list_backup_dirs "$BACKUP_ROOT")
-
-        if [[ ${#existing[@]} -gt 1 ]]; then
-            log_warn "USB low on space. Auto-purging oldest backup: ${existing[0]}"
-            dispatch_alert "Low USB space — purging oldest backup (${existing[0]##*/}) to make room. Restore points are reduced by one until this backup commits. If this repeats, lower KEEP_BACKUPS or use a larger drive."
-            rm -rf "${existing[0]}"
-            sync
-
-            # Re-check after purge; die cleanly if still not enough
-            available_kb=$(df -k "$USB_MOUNT" | awk 'NR==2{print $4}')
-            if [[ $available_kb -lt $needed_with_margin ]]; then
-                die "Still not enough USB space after purging oldest backup. Free space manually."
-            fi
-            log "Space recovered. Continuing."
-        else
-            die "Insufficient USB space and only 1 backup remains — refusing to purge the last restore point."
-        fi
+    if [[ $available_kb -lt $needed_kb ]]; then
+        log_warn "USB may be low on space: ~$(( needed_kb / 1024 ))MB estimated, $(( available_kb / 1024 ))MB free."                  "The oldest backup is purged after staging if the real size does not fit."
+    else
+        log "USB space OK ($(( available_kb / 1024 ))MB available)"
     fi
+}
 
-    log "USB space OK ($(( available_kb / 1024 ))MB available)"
+# Runs after staging, when the real size is known. Purges the oldest backup if
+# the staged tree does not fit, but never the last restore point.
+#
+# The purge precedes the commit of the new backup, so there is one restore point
+# less until the transfer is done. The space has to exist before it can start.
+ensure_usb_space() {
+    local needed_kb available_kb
+    needed_kb=$(du -sk "$STAGE_DIR" | cut -f1)
+    needed_kb=$(( needed_kb * 12 / 10 ))
+    available_kb=$(_usb_free_kb)
+    [[ $available_kb -lt $needed_kb ]] || return 0
+
+    local -a existing=()
+    mapfile -t existing < <(list_backup_dirs "$BACKUP_ROOT")
+    [[ ${#existing[@]} -gt 1 ]]         || die "Insufficient USB space and no backup that may be purged. Free space manually."
+
+    log_warn "USB low on space. Auto-purging oldest backup: ${existing[0]}"
+    dispatch_alert "Low USB space: purging oldest backup (${existing[0]##*/}) to make room. Restore points are reduced by one until this backup commits. If this repeats, lower KEEP_BACKUPS or use a larger drive."
+    rm -rf "${existing[0]}"
+    sync
+
+    available_kb=$(_usb_free_kb)
+    [[ $available_kb -ge $needed_kb ]]         || die "Still not enough USB space after purging oldest backup. Free space manually."
+    log "Space recovered. Continuing."
 }

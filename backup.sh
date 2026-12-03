@@ -219,6 +219,8 @@ generate_and_verify_manifest
 
 # --- Atomic USB commit sequence -----------------------------------------
 
+ensure_usb_space
+
 log "Flushing local write buffers..."
 sync
 

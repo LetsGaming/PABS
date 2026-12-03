@@ -90,6 +90,32 @@ stub_system() {
         cp -a "$src." "$dst"
         [[ -z "${SB_CORRUPT:-}" ]] || echo damage >> "$dst/etc-pve.tar"
     }
+    # SB_USB_FREE_KB fakes the free space on the USB. With SB_USB_FULL_WHILE
+    # set, the USB is full for as long as that backup exists.
+    df() {
+        local free="${SB_USB_FREE_KB:-}"
+        if [[ -n "${SB_USB_FULL_WHILE:-}" ]]; then
+            free=999999999
+            [[ ! -d "$SB_ROOT/$SB_USB_FULL_WHILE" ]] || free=1
+        fi
+        if [[ -n "$free" && "${*: -1}" == "$SB_USB" ]]; then
+            printf 'Filesystem 1K-blocks Used Available Use%% Mounted
+fake 1 1 %s 1%% /
+' "$free"
+        else
+            command df "$@"
+        fi
+    }
+    # SB_STAGE_KB fakes the size of the staged tree.
+    du() {
+        if [[ -n "${SB_STAGE_KB:-}" && "$1" == "-sk" && "$2" == "$SB_STAGE/"* ]]; then
+            printf '%s	%s
+' "$SB_STAGE_KB" "$2"
+        else
+            command du "$@"
+        fi
+    }
+    export -f df du
     export -f curl python3 flock mountpoint findmnt blkid lsblk dmesg rsync
 }
 

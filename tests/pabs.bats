@@ -884,3 +884,44 @@ _core_child() {
     [ ! -e "$SB_ROOT/2025-01-01_03-00-00.tmp" ]
     [ -d "$SB_ROOT/notes.tmp" ]
 }
+
+@test "backup.sh: --dry-run never purges a backup, even with a full USB" {
+    make_sandbox
+    sandbox_backup 2025-01-01_03-00-00
+    sandbox_backup 2025-01-02_03-00-00
+    export SB_USB_FREE_KB=1
+
+    run_backup --dry-run
+
+    [ "$status" -eq 0 ]
+    [ -d "$SB_ROOT/2025-01-01_03-00-00" ]
+    [ -d "$SB_ROOT/2025-01-02_03-00-00" ]
+}
+
+@test "backup.sh: purges for space only after staging" {
+    make_sandbox
+    sandbox_backup 2025-01-01_03-00-00
+    sandbox_backup 2025-01-02_03-00-00
+    export SB_USB_FULL_WHILE=2025-01-01_03-00-00
+
+    run_backup
+
+    [ "$status" -eq 0 ]
+    [ ! -d "$SB_ROOT/2025-01-01_03-00-00" ]
+    [ -d "$SB_ROOT/2025-01-02_03-00-00" ]
+    [[ "$output" == *"Manifest written"*"Auto-purging"* ]]
+}
+
+@test "backup.sh: compares the real staged size with the free USB space" {
+    make_sandbox
+    sandbox_backup 2025-01-01_03-00-00
+    sandbox_backup 2025-01-02_03-00-00
+    export SB_USB_FREE_KB=900000000 SB_STAGE_KB=950000000
+
+    run_backup
+
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Still not enough USB space"* ]]
+    [ -d "$SB_ROOT/2025-01-02_03-00-00" ]
+    [ "$(find "$SB_ROOT" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 1 ]
+}
