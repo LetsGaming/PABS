@@ -2374,7 +2374,7 @@ _wizard_offsite() {
         head -n 1 "$BATS_TEST_TMPDIR/entries"
         sed -i 1d "$BATS_TEST_TMPDIR/entries"
     }
-    run _step_offsite
+    run _step_offsite < /dev/null
 }
 
 @test "wizard: a passphrase mismatch leaves offsite disabled" {
