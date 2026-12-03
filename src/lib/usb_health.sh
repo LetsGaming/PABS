@@ -118,7 +118,7 @@ _usb_check_ro_remount() {
     # by looking at the actual current mount flags, not just mount options.
     local mount_opts
     mount_opts=$(findmnt -n -o OPTIONS "$mount" 2>/dev/null || true)
-    if echo "$mount_opts" | grep -q "\bro\b"; then
+    if [[ ",$mount_opts," == *",ro,"* ]]; then
         _fail "Filesystem: mounted read-only (detected via findmnt)"
         return 1
     fi

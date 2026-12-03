@@ -1193,3 +1193,16 @@ _source_offsite() {
 
     [ "$status" -eq 0 ]
 }
+
+@test "_usb_check_ro_remount: errors=remount-ro on a read-write mount is not read-only" {
+    strict_run "
+        source '$PABS_DIR/src/lib/usb_health.sh'
+        _ok() { echo \"OK \$*\"; }; _fail() { echo \"FAIL \$*\"; }
+        findmnt() { echo rw,relatime,errors=remount-ro; }
+        _usb_check_ro_remount /nowhere
+        findmnt() { echo ro,relatime; }
+        _usb_check_ro_remount /nowhere || echo DETECTED"
+    [ "$status" -eq 0 ]
+    [[ "${lines[0]}" == "OK "* ]]
+    [[ "$output" == *"FAIL "*"DETECTED"* ]]
+}
