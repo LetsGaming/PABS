@@ -33,7 +33,7 @@ _agent_type_docker() {
             [[ "$url" != "http://localhost:9000" ]] && _flags+=(--set "PORTAINER_URL=$url")
             _info "An API token lets PABS export your stack definitions via the Portainer API."
             _info "Create one in Portainer: Account → API Tokens → Add API Token"
-            token=$(_ask "Portainer API token (ptr_..., leave empty to skip)")
+            token=$(_ask_secret "Portainer API token (ptr_..., leave empty to skip)")
             [[ -n "$token" ]] && _flags+=(--set "PORTAINER_TOKEN=$token")
             ;;
         *) ;;  # 1 = auto, no flag needed
@@ -191,31 +191,42 @@ _agents_add_one() {
     local agent_key
     agent_key=$(_cfg_get "VM_SSH_KEY")
     [[ -n "$agent_key" && -f "$agent_key" ]] && install_cmd+=(--key "$agent_key")
-    install_cmd+=("${set_flags[@]}")
-    # Extract --port from set_flags for the retry hint (set by _agent_type_haos)
-    local vm_port=""
-    local _prev=""
-    for _f in "${set_flags[@]}"; do
-        [[ "$_prev" == "--port" ]] && vm_port="$_f"
-        _prev="$_f"
+    # Secrets go to install-agent.sh over stdin: arguments are printed below and
+    # visible in the process list.
+    local -a plain_flags=() secret_sets=()
+    local secret_hint="" i
+    for (( i = 0; i < ${#set_flags[@]}; i++ )); do
+        if [[ "${set_flags[i]}" == "--set" ]] && _cfg_is_secret "${set_flags[i+1]%%=*}"; then
+            i=$(( i + 1 ))
+            secret_sets+=("${set_flags[i]}")
+            secret_hint+=" --set ${set_flags[i]%%=*}=..."
+        else
+            plain_flags+=("${set_flags[i]}")
+        fi
     done
-
+    install_cmd+=("${plain_flags[@]}")
+    [[ ${#secret_sets[@]} -eq 0 ]] || install_cmd+=(--set-stdin)
     echo ""
     _step "Deploying agent to ${vm_user}@${vm_host}..."
     _dim "Running: ${install_cmd[*]}"
     echo ""
 
+    local rc=0
+    if [[ ${#secret_sets[@]} -gt 0 ]]; then
+        printf '%s\n' "${secret_sets[@]}" | "${install_cmd[@]}" || rc=$?
+    else
+        "${install_cmd[@]}" || rc=$?
+    fi
+
     # install-agent.sh registers the VM in VM_AGENTS itself.
-    if "${install_cmd[@]}"; then
+    if [[ $rc -eq 0 ]]; then
         _ok "Agent deployed to ${vm_host}"
         CHANGED=true
     else
         _err "Agent deployment failed for ${vm_host}"
         _info "Possible causes: SSH not reachable, wrong user, key not copied to VM."
         _info "Retry later with:"
-        local _port_hint=""
-        [[ -n "$vm_port" ]] && _port_hint=" --port $vm_port"
-        _dim "  bash install-agent.sh ${vm_user}@${vm_host} --label ${vm_label}${_port_hint}${set_flags[*]:+ ${set_flags[*]}}"
+        _dim "  bash install-agent.sh ${vm_user}@${vm_host} --label ${vm_label}${plain_flags[*]:+ ${plain_flags[*]}}${secret_hint}"
     fi
 }
 

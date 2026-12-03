@@ -1488,3 +1488,37 @@ _wizard_add_vm() {
     [ "$(cat "$PABS_KNOWN_HOSTS")" = "192.0.2.1 ssh-ed25519 AAAApinned" ]
     ! grep -qE '^ssh-(keygen|keyscan)' "$CALLS"
 }
+
+# ---------------------------------------------------------------------------
+# Secrets on screen and in process arguments
+# ---------------------------------------------------------------------------
+
+@test "install-agent: masks secret --set values in its output" {
+    make_guest
+
+    install_agent --set PORTAINER_TOKEN=ptr_verysecret --set PABS_TYPE=docker
+
+    [ "$status" -eq 0 ]
+    [[ "$output" != *ptr_verysecret* ]]
+    [[ "$output" == *'PORTAINER_TOKEN=***'* ]]
+    [[ "$output" == *PABS_TYPE=docker* ]]
+}
+
+@test "install-agent: --set-stdin applies values read from stdin" {
+    make_guest
+
+    install_agent --set-stdin <<< "PORTAINER_TOKEN=ptr_verysecret"
+
+    [ "$status" -eq 0 ]
+    [ "$(config_value "$GUEST/config" PORTAINER_TOKEN)" = "ptr_verysecret" ]
+    [[ "$output" != *ptr_verysecret* ]]
+}
+
+@test "wizard: hands secrets to install-agent over stdin and never prints them" {
+    WIZ_RC=1 _wizard_add_vm 192.0.2.9 root web 1 4 "" ptr_verysecret
+
+    [[ "$output" != *ptr_verysecret* ]]
+    [[ "$output" == *'--set PORTAINER_TOKEN=...'* ]]
+    ! grep -q ptr_verysecret "$WIZ_ARGS"
+    grep -qx 'PORTAINER_TOKEN=ptr_verysecret' "$WIZ_STDIN"
+}

@@ -35,10 +35,11 @@ declare -a SET_VARS=()
 LABEL=""
 
 usage() {
-    echo "Usage: $0 <user@host> [--label NAME] [--dir /remote/path] [--key /path/to/key] [--port PORT] [--set KEY=VALUE ...]"
+    echo "Usage: $0 <user@host> [--label NAME] [--dir /remote/path] [--key /path/to/key] [--port PORT] [--set KEY=VALUE ...] [--set-stdin]"
     echo "  --label NAME   Short identifier used as the VM_AGENTS entry label and backup folder name."
     echo "                 Defaults to an auto-derived name from the hostname."
     echo "  --port PORT    SSH port on the remote host (default: 22). Use 22222 for HAOS SSH add-on."
+    echo "  --set-stdin    Read KEY=VALUE lines from stdin. Keeps secrets out of the process list."
     exit 1
 }
 
@@ -77,6 +78,18 @@ while [[ $# -gt 0 ]]; do
 
             SET_VARS+=("$2")
             shift 2
+            ;;
+        --set-stdin)
+            # Read everything now: the ssh calls below use stdin too.
+            while IFS= read -r kv; do
+                [[ -n "$kv" ]] || continue
+                [[ "$kv" == *=* ]] || {
+                    echo "--set-stdin requires KEY=VALUE lines"
+                    exit 1
+                }
+                SET_VARS+=("$kv")
+            done
+            shift
             ;;
         *)
             echo "Unknown argument: $1"
@@ -170,8 +183,20 @@ chmod 600 "$PABS_KNOWN_HOSTS"
 log "Target:       $TARGET"
 log "Remote dir:   $REMOTE_DIR"
 
+# KEY=VALUE as it may be shown.
+masked() {
+    if _cfg_is_secret "${1%%=*}"; then
+        printf '%s=***' "${1%%=*}"
+    else
+        printf '%s' "$1"
+    fi
+}
+
 if [[ ${#SET_VARS[@]} -gt 0 ]]; then
-    log "Config overrides: ${SET_VARS[*]}"
+    log "Config overrides:"
+    for kv in "${SET_VARS[@]}"; do
+        log "  $(masked "$kv")"
+    done
 fi
 
 log ""
@@ -304,7 +329,7 @@ if [[ ${#SET_VARS[@]} -gt 0 ]]; then
         local_key="${kv%%=*}"
         local_val="${kv#*=}"
 
-        log "  $local_key"
+        log "  $(masked "$kv")"
 
         # The whole script, values included, goes over stdin, so no value shows
         # up in a process list. Needs only bash on the target (HAOS, Alpine).
