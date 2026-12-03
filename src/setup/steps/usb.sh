@@ -151,8 +151,11 @@ _step_usb() {
     mount_point=$(_ask "Mount point path" "${current_mount:-/mnt/backup-usb}")
 
     if [[ "$mount_point" != "$current_mount" ]]; then
-        _cfg_set "USB_MOUNT" "$mount_point"
-        _ok "USB_MOUNT set to $mount_point"
+        if _cfg_set "USB_MOUNT" "$mount_point"; then
+            _ok "USB_MOUNT set to $mount_point"
+        else
+            _err "USB_MOUNT was NOT saved. Edit it in $CONFIG by hand."
+        fi
     fi
 
     if [[ ! -d "$mount_point" ]]; then
@@ -208,8 +211,11 @@ _step_usb() {
             _info "UUID protects against accidentally writing to the wrong drive."
             _ok "Detected UUID: $detected_uuid"
             if _ask_yn "Lock backups to this UUID? (strongly recommended)"; then
-                _cfg_set "TARGET_UUID" "$detected_uuid"
-                _ok "TARGET_UUID set to $detected_uuid"
+                if _cfg_set "TARGET_UUID" "$detected_uuid"; then
+                    _ok "TARGET_UUID set to $detected_uuid"
+                else
+                    _err "TARGET_UUID was NOT saved. Edit it in $CONFIG by hand."
+                fi
             else
                 _warn "No UUID set — PABS will write to any drive mounted at $mount_point"
             fi
@@ -219,8 +225,11 @@ _step_usb() {
             local manual_uuid
             manual_uuid=$(_ask "UUID (leave empty to skip)")
             if [[ -n "$manual_uuid" ]]; then
-                _cfg_set "TARGET_UUID" "$manual_uuid"
-                _ok "TARGET_UUID set to $manual_uuid"
+                if _cfg_set "TARGET_UUID" "$manual_uuid"; then
+                    _ok "TARGET_UUID set to $manual_uuid"
+                else
+                    _err "TARGET_UUID was NOT saved. Edit it in $CONFIG by hand."
+                fi
             else
                 _warn "No UUID set — PABS will write to any drive mounted at $mount_point"
             fi
@@ -275,8 +284,11 @@ _step_usb() {
     local keep
     keep=$(_ask "Number of backups to keep" "${current_keep:-4}")
     if [[ "$keep" != "$current_keep" ]]; then
-        _cfg_set_raw "KEEP_BACKUPS" "$keep"
-        _ok "Will keep $keep backup(s) on USB"
+        if _cfg_set_raw "KEEP_BACKUPS" "$keep"; then
+            _ok "Will keep $keep backup(s) on USB"
+        else
+            _err "KEEP_BACKUPS was NOT saved. Edit it in $CONFIG by hand."
+        fi
     fi
 
     # --- Staging directory ---
@@ -313,8 +325,11 @@ _step_usb() {
     local stage_dir
     stage_dir=$(_ask "Staging directory path" "${current_stage:-$suggestion}")
     if [[ "$stage_dir" != "$current_stage" ]]; then
-        _cfg_set "LOCAL_STAGE_BASE" "$stage_dir"
-        _ok "Staging directory set to $stage_dir"
+        if _cfg_set "LOCAL_STAGE_BASE" "$stage_dir"; then
+            _ok "Staging directory set to $stage_dir"
+        else
+            _err "LOCAL_STAGE_BASE was NOT saved. Edit it in $CONFIG by hand."
+        fi
     fi
 
     echo ""

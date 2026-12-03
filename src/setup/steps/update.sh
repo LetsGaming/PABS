@@ -199,5 +199,6 @@ _update_push_agents() {
 
 _step_update() {
     _update_migrate_config
+    warn_expanding_secrets "$CONFIG" _warn
     _update_push_agents
 }

@@ -65,10 +65,13 @@ _offsite_configure_retention() {
             ;;
     esac
 
-    _cfg_set_raw "RCLONE_KEEP_MIN"       "$keep_min"
-    _cfg_set_raw "RCLONE_KEEP_MAX"       "$keep_max"
-    _cfg_set_raw "RCLONE_MAX_STORAGE_GB" "$max_gb"
-    _ok "Retention: always keep ${keep_min}, prune above ${keep_max:-unlimited}, cap ${max_gb:-unlimited}GB"
+    if _cfg_set_raw "RCLONE_KEEP_MIN" "$keep_min" \
+        && _cfg_set_raw "RCLONE_KEEP_MAX" "$keep_max" \
+        && _cfg_set_raw "RCLONE_MAX_STORAGE_GB" "$max_gb"; then
+        _ok "Retention: always keep ${keep_min}, prune above ${keep_max:-unlimited}, cap ${max_gb:-unlimited}GB"
+    else
+        _err "Offsite retention was NOT fully saved. Check the RCLONE_ values in $CONFIG."
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -91,8 +94,11 @@ _offsite_configure_encryption() {
     fi
 
     if ! _ask_yn "Enable encryption? (strongly recommended)" "y"; then
-        _warn "Encryption disabled — your cloud provider can read your backup data"
-        _cfg_set "RCLONE_ENCRYPTION_PASSWORD" ""
+        if _cfg_set "RCLONE_ENCRYPTION_PASSWORD" ""; then
+            _warn "Encryption disabled — your cloud provider can read your backup data"
+        else
+            _err "RCLONE_ENCRYPTION_PASSWORD was NOT changed. Edit it in $CONFIG by hand."
+        fi
         return
     fi
 
@@ -121,7 +127,10 @@ _offsite_configure_encryption() {
         return
     fi
 
-    _cfg_set "RCLONE_ENCRYPTION_PASSWORD" "$pw"
+    if ! _cfg_set "RCLONE_ENCRYPTION_PASSWORD" "$pw"; then
+        _err "Encryption passphrase was NOT saved. Edit RCLONE_ENCRYPTION_PASSWORD in $CONFIG by hand."
+        return 1
+    fi
     _ok "Encryption passphrase saved"
 
     echo ""
@@ -210,8 +219,11 @@ _step_offsite() {
         fi
     fi
 
-    _cfg_set "RCLONE_REMOTE" "$remote_full"
-    _ok "RCLONE_REMOTE set to $remote_full"
+    if _cfg_set "RCLONE_REMOTE" "$remote_full"; then
+        _ok "RCLONE_REMOTE set to $remote_full"
+    else
+        _err "RCLONE_REMOTE was NOT saved. Edit it in $CONFIG by hand."
+    fi
 
     # --- Bandwidth ---
     _step "Bandwidth limiting"
@@ -220,11 +232,17 @@ _step_offsite() {
     local bwlimit
     bwlimit=$(_ask "Upload speed limit" "5M")
     if [[ "$bwlimit" == "0" ]]; then
-        _cfg_set "RCLONE_EXTRA_OPTS" ""
-        _ok "No bandwidth limit set"
+        if _cfg_set "RCLONE_EXTRA_OPTS" ""; then
+            _ok "No bandwidth limit set"
+        else
+            _err "RCLONE_EXTRA_OPTS was NOT saved. Edit it in $CONFIG by hand."
+        fi
     else
-        _cfg_set "RCLONE_EXTRA_OPTS" "--bwlimit $bwlimit"
-        _ok "Upload capped at $bwlimit"
+        if _cfg_set "RCLONE_EXTRA_OPTS" "--bwlimit $bwlimit"; then
+            _ok "Upload capped at $bwlimit"
+        else
+            _err "RCLONE_EXTRA_OPTS was NOT saved. Edit it in $CONFIG by hand."
+        fi
     fi
 
     # --- Retention ---

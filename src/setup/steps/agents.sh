@@ -120,8 +120,11 @@ _agents_setup_ssh_key() {
     if [[ -f "$key_path" ]]; then
         _ok "Dedicated PABS key already exists at $key_path"
         if _ask_yn "Use $key_path as the agent SSH key?"; then
-            _cfg_set "VM_SSH_KEY" "$key_path"
-            _ok "VM_SSH_KEY set to $key_path"
+            if _cfg_set "VM_SSH_KEY" "$key_path"; then
+                _ok "VM_SSH_KEY set to $key_path"
+            else
+                _err "VM_SSH_KEY was NOT saved. Edit it in $CONFIG by hand."
+            fi
         fi
         return
     fi
@@ -131,8 +134,11 @@ _agents_setup_ssh_key() {
     if _ask_yn "Generate a dedicated PABS agent SSH key at $key_path?"; then
         if ssh-keygen -t ed25519 -f "$key_path" -N "" -C "pabs-agent@$(hostname)"; then
             _ok "Key generated: $key_path"
-            _cfg_set "VM_SSH_KEY" "$key_path"
-            _ok "VM_SSH_KEY set to $key_path"
+            if _cfg_set "VM_SSH_KEY" "$key_path"; then
+                _ok "VM_SSH_KEY set to $key_path"
+            else
+                _err "VM_SSH_KEY was NOT saved. Edit it in $CONFIG by hand."
+            fi
             echo ""
             _info "Next: copy this public key to each VM you want to back up:"
             _dim "  ssh-copy-id -i $key_path.pub root@<vm-ip>"
@@ -262,8 +268,11 @@ _step_agents() {
         _info "Rule of thumb: 1 parallel per 500 MB of expected bundle size."
         parallel=$(_ask "Maximum simultaneous agent backups" "${current_parallel:-1}")
         if [[ "$parallel" != "${current_parallel:-1}" ]]; then
-            _cfg_set_raw "VM_AGENT_MAX_PARALLEL" "$parallel"
-            _ok "VM_AGENT_MAX_PARALLEL set to $parallel"
+            if _cfg_set_raw "VM_AGENT_MAX_PARALLEL" "$parallel"; then
+                _ok "VM_AGENT_MAX_PARALLEL set to $parallel"
+            else
+                _err "VM_AGENT_MAX_PARALLEL was NOT saved. Edit it in $CONFIG by hand."
+            fi
         fi
     fi
 

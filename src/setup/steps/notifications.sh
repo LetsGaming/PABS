@@ -37,8 +37,11 @@ _step_notifications() {
                     "$webhook" 2>/dev/null || echo "000")
                 if [[ "$http_code" == "204" ]]; then
                     _ok "Test message sent successfully — check your Discord channel"
-                    _cfg_set "DISCORD_WEBHOOK" "$webhook"
-                    _ok "Discord webhook saved"
+                    if _cfg_set "DISCORD_WEBHOOK" "$webhook"; then
+                        _ok "Discord webhook saved"
+                    else
+                        _err "DISCORD_WEBHOOK was NOT saved. Edit it in $CONFIG by hand."
+                    fi
                 else
                     _warn "Test failed (HTTP $http_code)"
                     if [[ "$http_code" == "000" ]]; then
@@ -47,8 +50,11 @@ _step_notifications() {
                         _warn "Webhook URL appears invalid — double-check you copied the full URL."
                     fi
                     if _ask_yn "Save the webhook URL anyway?" "n"; then
-                        _cfg_set "DISCORD_WEBHOOK" "$webhook"
-                        _ok "Discord webhook saved (test failed — verify manually)"
+                        if _cfg_set "DISCORD_WEBHOOK" "$webhook"; then
+                            _ok "Discord webhook saved (test failed — verify manually)"
+                        else
+                            _err "DISCORD_WEBHOOK was NOT saved. Edit it in $CONFIG by hand."
+                        fi
                     fi
                 fi
             else
@@ -77,8 +83,11 @@ _step_notifications() {
                 local email
                 email=$(_ask "Email address for failure alerts")
                 if [[ -n "$email" ]]; then
-                    _cfg_set "NOTIFY_EMAIL" "$email"
-                    _ok "NOTIFY_EMAIL set to $email"
+                    if _cfg_set "NOTIFY_EMAIL" "$email"; then
+                        _ok "NOTIFY_EMAIL set to $email"
+                    else
+                        _err "NOTIFY_EMAIL was NOT saved. Edit it in $CONFIG by hand."
+                    fi
                     if _ask_yn "Send a test email now?"; then
                         echo "PABS setup test — email notifications working" \
                             | mail -s "PABS test alert" "$email" 2>/dev/null \

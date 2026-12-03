@@ -1327,3 +1327,88 @@ _source_offsite() {
     [ "$(grep -c '^rsync .*--exclude=/config' "$CALLS")" -eq 2 ]
     ! grep -q -- '--delete' "$CALLS"
 }
+
+# ---------------------------------------------------------------------------
+# Writing config.sh and agent configs
+# ---------------------------------------------------------------------------
+
+# The value every writer has to keep byte for byte.
+_tricky_value() { printf '%s' "pa\$\$word \$HOME \`id\` \"q\" 'single' a|b&c\\d #x"; }
+
+_source_config_editor() {
+    CONFIG="$BATS_TEST_TMPDIR/config.sh"
+    cp "$PABS_DIR/config.template.sh" "$CONFIG"
+    source "$PABS_DIR/src/setup/config_editor.sh"
+}
+
+@test "_cfg_set: a value with shell metacharacters reads back unchanged" {
+    _source_config_editor
+    local value
+    value=$(_tricky_value)
+
+    _cfg_set RCLONE_ENCRYPTION_PASSWORD "$value"
+
+    [ "$(config_value "$CONFIG" RCLONE_ENCRYPTION_PASSWORD)" = "$value" ]
+    [ "$(_cfg_get RCLONE_ENCRYPTION_PASSWORD)" = "$value" ]
+    [ "$(grep -c '^RCLONE_ENCRYPTION_PASSWORD=' "$CONFIG")" -eq 1 ]
+}
+
+@test "_cfg_set: changes only the line of the key it sets" {
+    _source_config_editor
+    sed -i 's/^RCLONE_ENCRYPTION_PASSWORD=.*/RCLONE_ENCRYPTION_PASSWORD="ab$$cd"/' "$CONFIG"
+    cp "$CONFIG" "$CONFIG.orig"
+
+    _cfg_set RCLONE_REMOTE "remote:pabs"
+    _cfg_set_raw KEEP_BACKUPS 7
+
+    run diff "$CONFIG.orig" "$CONFIG"
+    [ "$(grep -c '^>' <<< "$output")" -eq 2 ]
+    grep -qxF 'RCLONE_ENCRYPTION_PASSWORD="ab$$cd"' "$CONFIG"
+}
+
+@test "_cfg_set: fails and keeps the file when the value would not read back" {
+    _source_config_editor
+    printf '\nSPLIT="one\ntwo"\n' >> "$CONFIG"
+    cp "$CONFIG" "$CONFIG.orig"
+
+    run _cfg_set SPLIT new
+
+    [ "$status" -ne 0 ]
+    cmp "$CONFIG" "$CONFIG.orig"
+    [ -z "$(find "$BATS_TEST_TMPDIR" -name 'config.sh.new.*')" ]
+}
+
+@test "_cfg_append_vm_agent: fills an empty array, then extends it" {
+    _source_config_editor
+
+    _cfg_append_vm_agent "a  192.0.2.1  root  /a.sh"
+    _cfg_append_vm_agent "b  192.0.2.2  root  /b.sh"
+
+    [ "$(_cfg_vm_agents)" = $'a  192.0.2.1  root  /a.sh\nb  192.0.2.2  root  /b.sh' ]
+}
+
+@test "install-agent: --set stores a value literally and keeps it out of ssh arguments" {
+    make_guest
+    local value
+    value=$(_tricky_value)
+
+    install_agent --set "HAOS_BACKUP_PASSWORD=$value"
+
+    [ "$status" -eq 0 ]
+    [ "$(config_value "$GUEST/config" HAOS_BACKUP_PASSWORD)" = "$value" ]
+    ! grep -q 'pa\$\$word' "$CALLS"
+}
+
+@test "expanding_secrets: names double-quoted secrets the shell changes, never the value" {
+    local file="$BATS_TEST_TMPDIR/config.sh"
+    printf '%s\n' 'RCLONE_ENCRYPTION_PASSWORD="ab$cd"' 'PORTAINER_TOKEN="ab\$cd"' \
+        "HAOS_BACKUP_PASSWORD='ab\$cd'" 'DISCORD_WEBHOOK="https://x" # costs $5' \
+        'MY_SECRET="a`b`"' 'VM_SSH_KEY="$HOME/k"' > "$file"
+    source "$PABS_DIR/src/lib/validate.sh"
+
+    run expanding_secrets "$file"
+
+    [ "$output" = $'RCLONE_ENCRYPTION_PASSWORD\nMY_SECRET' ]
+    run warn_expanding_secrets "$file" echo
+    [[ "$output" != *'ab$cd'* ]]
+}

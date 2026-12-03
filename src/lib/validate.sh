@@ -15,8 +15,36 @@ _is_uint() { [[ "$1" =~ ^[0-9]+$ ]]; }
 # Helper: true if $1 is a positive integer (>= 1)
 _is_pint() { [[ "$1" =~ ^[1-9][0-9]*$ ]]; }
 
+# expanding_secrets FILE
+# Prints the names of secrets whose double-quoted value holds an unescaped "$"
+# or backtick. The shell expands those, so the secret in use differs from the
+# text in the file. Never prints a value.
+expanding_secrets() {
+    local line value
+    local re='^[[:space:]]*([A-Za-z0-9_]*(PASSWORD|PASSPHRASE|SECRET|TOKEN|WEBHOOK)[A-Za-z0-9_]*)="(.*)$'
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" =~ $re ]] || continue
+        value="${BASH_REMATCH[3]//\\?/}"
+        value="${value%%\"*}"
+        if [[ "$value" == *'$'* || "$value" == *'`'* ]]; then
+            printf '%s\n' "${BASH_REMATCH[1]}"
+        fi
+    done < "$1"
+}
+
+# warn_expanding_secrets FILE WARN_FUNCTION
+warn_expanding_secrets() {
+    local name
+    [[ -f "$1" ]] || return 0
+    while IFS= read -r name; do
+        "$2" "$name is double-quoted and holds \$ or a backtick, so the shell changes it. The value in use is not the text in config.sh. Check which one you have stored before you change that line."
+    done < <(expanding_secrets "$1")
+}
+
 validate_config() {
     local errors=0
+
+    warn_expanding_secrets "${PABS_DIR:-}/config.sh" log_warn
 
     # --- Required paths ---
     [[ -n "${USB_MOUNT:-}" ]]        || { log_err "USB_MOUNT is empty in config.sh"; : $(( errors++ )); }

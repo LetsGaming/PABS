@@ -99,6 +99,7 @@ _do_update() {
     source "$SCRIPT_DIR/src/setup/ui.sh"
     source "$SCRIPT_DIR/src/setup/config_editor.sh"
     source "$SCRIPT_DIR/src/setup/steps/update.sh"
+    source "$SCRIPT_DIR/src/lib/validate.sh"
 
     # Bootstrap config.sh from the template if this is somehow a first run
     if [[ ! -f "$CONFIG" ]]; then

@@ -98,6 +98,11 @@ if [[ -n "$SSH_PORT" ]]; then
     SSH_OPTS+=(-p "$SSH_PORT")
 fi
 
+# Config read and write helpers, shared with the setup wizard.
+CONFIG="$SCRIPT_DIR/config.sh"
+# shellcheck source=src/setup/config_editor.sh
+source "$SCRIPT_DIR/src/setup/config_editor.sh"
+
 # Derive host and user parts early — used throughout the rest of the script
 HOST_PART="${TARGET##*@}"
 SSH_USER="${TARGET%%@*}"
@@ -284,30 +289,24 @@ if [[ ${#SET_VARS[@]} -gt 0 ]]; then
         local_key="${kv%%=*}"
         local_val="${kv#*=}"
 
-        log "  $local_key=$local_val"
+        log "  $local_key"
 
-        # Use sed to update the config on the remote — works on all targets
-        # including Alpine/HAOS where python3 is not installed.
-        # Escape characters that are special in sed's replacement string.
-        val_escaped="${local_val//\\/\\\\}"   # backslashes first
-        val_escaped="${val_escaped//|/\\|}"   # | is our sed delimiter
-        val_escaped="${val_escaped//&/\\&}"   # & means "matched text" in sed replacement
-
-        # shellcheck disable=SC2087  # intentional: config key/value expand client-side
-        ssh "${SSH_OPTS[@]}" "$TARGET" "bash -s" << SSHEOF
+        # The whole script, values included, goes over stdin, so no value shows
+        # up in a process list. Needs only bash on the target (HAOS, Alpine).
+        if ! {
+            declare -f _cfg_quote _cfg_read _cfg_print_lines _cfg_write
+            printf 'agent_dir=%q key=%q value=%q\n' "$REMOTE_DIR" "$local_key" "$local_val"
+            cat << 'REMOTE'
 # The file the agent reads: next to it, else under /etc (see agent.sh).
-CONFIG="$REMOTE_DIR/config"
-ETC_CONFIG="\${PABS_AGENT_ETC_CONFIG:-/etc/pabs-agent/config}"
-if [[ ! -f "\$CONFIG" && -f "\$ETC_CONFIG" ]]; then CONFIG="\$ETC_CONFIG"; fi
-KEY="$local_key"
-NEW_LINE="${local_key}=\"${val_escaped}\""
-if grep -qE "^[[:space:]]*#?[[:space:]]*${local_key}[[:space:]]*=" "\$CONFIG" 2>/dev/null; then
-    sed -i "s|^[[:space:]]*#\?[[:space:]]*${local_key}[[:space:]]*=.*|\${NEW_LINE}|" "\$CONFIG"
-else
-    printf '\n# Set by install-agent.sh\n%s\n' "\${NEW_LINE}" >> "\$CONFIG"
-fi
-chmod 600 "\$CONFIG"
-SSHEOF
+file="$agent_dir/config"
+etc_file="${PABS_AGENT_ETC_CONFIG:-/etc/pabs-agent/config}"
+if [[ ! -f "$file" && -f "$etc_file" ]]; then file="$etc_file"; fi
+_cfg_write "$file" "$key" "$(_cfg_quote "$value")" "$value" && chmod 600 "$file"
+REMOTE
+        } | ssh "${SSH_OPTS[@]}" "$TARGET" "bash -s"; then
+            log "ERROR: could not set $local_key on $TARGET. Its config is unchanged for this key."
+            exit 1
+        fi
     done
 
     log "✓ Config overrides applied"
@@ -367,19 +366,16 @@ log "  Label:  $LABEL"
 log "  Host:   $HOST_PART"
 log "  User:   $SSH_USER"
 
-# Source config_editor so we can use _cfg_append_vm_agent — the same function
-# the setup wizard uses. This keeps all config.sh write logic in one place.
-CONFIG="$CONFIG_FILE"
-# shellcheck source=setup/config_editor.sh
-source "$SCRIPT_DIR/src/setup/config_editor.sh"
-
 ENTRY="${LABEL}  ${HOST_PART}  ${SSH_USER}  ${REMOTE_DIR}/agent.sh"
 
 # Check for a duplicate entry before inserting
 if grep -Fq "\"${LABEL}  ${HOST_PART}" "$CONFIG_FILE" 2>/dev/null; then
     log "  ✓ VM already present in VM_AGENTS — skipping"
 else
-    _cfg_append_vm_agent "$ENTRY"
+    if ! _cfg_append_vm_agent "$ENTRY"; then
+        log "ERROR: could not add the entry to VM_AGENTS in $CONFIG. Add it by hand: \"$ENTRY\""
+        exit 1
+    fi
     log "  ✓ Added to VM_AGENTS: $ENTRY"
 fi
 
