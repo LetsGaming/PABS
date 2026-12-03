@@ -1997,3 +1997,21 @@ _agent_child() {
     [ -e "$AGENT_BASE/pabs-bundle-vm-new.tar.zst" ]
     [ "$(cat "$BATS_TEST_TMPDIR/snapshot.tar")" = keep ]
 }
+
+@test "section_vm_agents: cleans up in /tmp and /var/tmp, after a failed agent too" {
+    make_agent_link
+    remote_bundle pabs-bundle-vm1-d.tar.zst
+    export FINDS="$BATS_TEST_TMPDIR/finds"
+    find() { echo "$*" >> "$FINDS"; }
+    export -f find
+    local rc
+    for rc in 0 1; do
+        export AGENT_RC=$rc
+        : > "$FINDS"
+
+        run_agent_section
+
+        [ "$status" -eq 0 ]
+        grep -qF -- '/tmp /var/tmp -maxdepth 1 -name pabs-bundle-vm1-d.* -exec rm -f -- {} ;' "$FINDS"
+    done
+}

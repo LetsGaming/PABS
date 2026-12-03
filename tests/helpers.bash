@@ -263,7 +263,7 @@ make_agent_link() {
         local cmd="${*: -1}"
         printf '%s\n' "$cmd" >> "$CALLS"
         case "$cmd" in
-            *--bundle-output*) cat "$AGENT_OUT" ;;
+            *--bundle-output*) cat "$AGENT_OUT"; return "${AGENT_RC:-0}" ;;
             exit) ;;
             "command -v rsync"*) [[ -z "${GUEST_NO_RSYNC:-}" ]] ;;
             *) bash -c "$cmd" ;;

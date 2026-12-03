@@ -351,6 +351,9 @@ section_vm_agents() {
         local remote_prefix="/tmp/pabs-bundle-${label}-${DATE}"
         local local_dest="$STAGE_DIR/vm-agents/$label"
         mkdir -p "$local_dest"
+        # The agent builds in /tmp, or in /var/tmp when /tmp is held in RAM.
+        # find, because zsh (HAOS) rejects a glob without a match.
+        local remote_cleanup="find /tmp /var/tmp -maxdepth 1 -name '${remote_prefix##*/}.*' -exec rm -f -- {} \;"
 
         local agent_timeout="${VM_AGENT_TIMEOUT:-600}"
         # Killing the local ssh leaves the agent running, so the guest gets the
@@ -375,7 +378,7 @@ section_vm_agents() {
                 log "  [$label] Agent stdout before failure: $agent_stdout"
             fi
             # Best-effort cleanup of any partial files matching the prefix
-            ssh "${ssh_opts[@]}" "$ssh_user@$vm_host"                 "rm -f '${remote_prefix}'.*" 2>/dev/null || true
+            ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" "$remote_cleanup" 2>/dev/null || true
             return 1
         }
 
@@ -443,8 +446,7 @@ section_vm_agents() {
         done
 
         # Always clean up remote files, even on partial failure
-        ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" \
-            "rm -f '${remote_prefix}'.*" 2>/dev/null || true
+        ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" "$remote_cleanup" 2>/dev/null || true
         for remote_file in "${remote_files[@]}"; do
             ssh "${ssh_opts[@]}" "$ssh_user@$vm_host" "rm -f -- '$remote_file'" 2>/dev/null || true
         done
