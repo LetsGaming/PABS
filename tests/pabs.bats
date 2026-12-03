@@ -1227,3 +1227,18 @@ _source_offsite() {
 
     [ "$(remote_days)" = "01 03 " ]
 }
+
+@test "backup.sh: the space purge removes set-aside backups before any good one" {
+    make_sandbox
+    sandbox_backup 2025-01-01_03-00-00
+    sandbox_backup 2025-01-02_03-00-00
+    sandbox_backup 2025-01-03_03-00-00.bad
+    export SB_USB_FULL_WHILE=2025-01-03_03-00-00.bad
+
+    run_backup
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$SB_ROOT/2025-01-03_03-00-00.bad" ]
+    [ -d "$SB_ROOT/2025-01-01_03-00-00" ]
+    [ -d "$SB_ROOT/2025-01-02_03-00-00" ]
+}

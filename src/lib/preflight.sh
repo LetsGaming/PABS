@@ -172,9 +172,9 @@ check_usb_space() {
     fi
 }
 
-# Runs after staging, when the real size is known. Purges the oldest backup if
-# the staged tree does not fit, but never the last restore point and never the
-# newest complete backup.
+# Runs after staging, when the real size is known. If the staged tree does not
+# fit, set-aside .bad backups go first, then the oldest backup, but never the
+# last restore point and never the newest complete backup.
 #
 # The purge precedes the commit of the new backup, so there is one restore point
 # less until the transfer is done. The space has to exist before it can start.
@@ -186,6 +186,18 @@ ensure_usb_space() {
     [[ $available_kb -lt $needed_kb ]] || return 0
 
     local protected dir victim=""
+    local -a bad=()
+    mapfile -t bad < <(list_bad_backups "$BACKUP_ROOT")
+    if [[ ${#bad[@]} -gt 0 ]]; then
+        for dir in "${bad[@]}"; do
+            log_warn "USB low on space. Removing backup that failed verification: $dir"
+            rm -rf "$dir"
+        done
+        sync
+        available_kb=$(_usb_free_kb)
+        [[ $available_kb -lt $needed_kb ]] || return 0
+    fi
+
     local -a existing=()
     mapfile -t existing < <(list_backup_dirs "$BACKUP_ROOT")
     protected=$(newest_complete_backup "$BACKUP_ROOT")
