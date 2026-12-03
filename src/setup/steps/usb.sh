@@ -1,6 +1,68 @@
 #!/bin/bash
 # setup/steps/usb.sh — Step 2: USB target, UUID, fstab, retention, staging
 
+# _usb_luks_format DEVICE PASSPHRASE VOLUME_LABEL
+# Creates the LUKS2 container, its keyfile and the ext4 filesystem, adds the
+# crypttab line and sets PABS_LUKS_MAPPER. Keyfile and mapper are named after the
+# container UUID, so a second stick never takes over those of the first.
+_usb_luks_format() {
+    local format_dev="$1" luks_pw="$2" vol_label="$3"
+    local key_dir="${PABS_LUKS_KEY_DIR:-/etc/pabs}" crypttab="${PABS_CRYPTTAB:-/etc/crypttab}"
+    local luks_uuid keyfile mapper_name
+
+    _info "Creating LUKS2 container on $format_dev..."
+    # Not piped through sed: without pipefail that would hide a failure.
+    if ! printf '%s' "$luks_pw" | cryptsetup luksFormat --type luks2 --batch-mode "$format_dev" -; then
+        _err "luksFormat failed — drive may be in an inconsistent state. Check $format_dev."
+        return 1
+    fi
+
+    luks_uuid=$(cryptsetup luksUUID "$format_dev")
+    if [[ -z "$luks_uuid" ]]; then
+        _err "Could not read the UUID of the new container on $format_dev"
+        return 1
+    fi
+    keyfile="$key_dir/luks-$luks_uuid.key"
+    mapper_name="pabs-backup-${luks_uuid%%-*}"
+
+    # Generate a random keyfile and register it as a second key slot
+    mkdir -p "$key_dir" && chmod 700 "$key_dir"
+    ( umask 077; head -c 64 /dev/urandom > "$keyfile" )
+    chmod 400 "$keyfile"
+    if ! printf '%s' "$luks_pw" | cryptsetup luksAddKey "$format_dev" "$keyfile" -; then
+        _err "Could not add the keyfile to the container"
+        return 1
+    fi
+    _ok "LUKS container created; keyfile at $keyfile (root-only)"
+
+    # mkfs only on a mapper that this call opened.
+    if ! cryptsetup open --key-file "$keyfile" "$format_dev" "$mapper_name"; then
+        _err "Could not open the new container — no filesystem created"
+        return 1
+    fi
+    if mkfs.ext4 -L "$vol_label" -m 0 "/dev/mapper/$mapper_name"; then
+        tune2fs -c 0 -i 0 "/dev/mapper/$mapper_name" >/dev/null 2>&1 || true
+        _ok "Formatted encrypted volume as ext4 (label: $vol_label)"
+    else
+        _warn "mkfs.ext4 on mapper failed"
+    fi
+    cryptsetup close "$mapper_name" 2>/dev/null || true
+
+    # Persist crypttab so the drive auto-unlocks on boot via the keyfile.
+    if ! grep -qiE "^[^#]*[[:space:]]UUID=${luks_uuid}([[:space:]]|$)" "$crypttab" 2>/dev/null; then
+        echo "$mapper_name UUID=$luks_uuid $keyfile luks,nofail" >> "$crypttab"
+        _ok "Added $crypttab entry (auto-unlock on boot via keyfile)"
+    fi
+    _info "fstab should reference /dev/mapper/$mapper_name (handled below)."
+    # Record the mapper device so the fstab step targets it.
+    PABS_LUKS_MAPPER="/dev/mapper/$mapper_name"
+    export PABS_LUKS_MAPPER
+
+    echo ""
+    _warn "IMPORTANT: keep the LUKS passphrase in your password manager."
+    _warn "If $keyfile is lost, the passphrase is the only way back into the drive."
+}
+
 _step_usb() {
     [[ -n "$JUMP_STEP" && "$JUMP_STEP" != "usb" ]] && return
     _header "Step 2 of 7 — USB Backup Target"
@@ -68,8 +130,6 @@ _step_usb() {
                 fi
 
                 if $use_luks; then
-                    local keyfile="/etc/pabs/luks-${vol_label}.key"
-                    local mapper_name="pabs-${vol_label}"
                     local luks_pw luks_pw2
                     luks_pw=$(_ask_secret "LUKS recovery passphrase (also stored as keyfile)")
                     luks_pw2=$(_ask_secret "Confirm passphrase")
@@ -78,47 +138,7 @@ _step_usb() {
                         return
                     fi
 
-                    _info "Creating LUKS2 container on $format_dev..."
-                    if printf '%s' "$luks_pw" | cryptsetup luksFormat --type luks2 --batch-mode "$format_dev" - 2>&1 | sed 's/^/    /'; then
-                        # Generate a random keyfile and register it as a second key slot
-                        mkdir -p /etc/pabs && chmod 700 /etc/pabs
-                        ( umask 077; head -c 64 /dev/urandom > "$keyfile" )
-                        chmod 400 "$keyfile"
-                        if printf '%s' "$luks_pw" | cryptsetup luksAddKey "$format_dev" "$keyfile" - 2>&1 | sed 's/^/    /'; then
-                            _ok "LUKS container created; keyfile at $keyfile (root-only)"
-                        else
-                            _warn "Could not add keyfile — unattended unlock will need the passphrase"
-                        fi
-
-                        # Open, format the mapper device, then close
-                        cryptsetup open --key-file "$keyfile" "$format_dev" "$mapper_name" 2>&1 | sed 's/^/    /'
-                        if mkfs.ext4 -L "$vol_label" -m 0 "/dev/mapper/$mapper_name" 2>&1 | sed 's/^/    /'; then
-                            tune2fs -c 0 -i 0 "/dev/mapper/$mapper_name" >/dev/null 2>&1 || true
-                            _ok "Formatted encrypted volume as ext4 (label: $vol_label)"
-                        else
-                            _warn "mkfs.ext4 on mapper failed"
-                        fi
-                        cryptsetup close "$mapper_name" 2>/dev/null || true
-
-                        # Persist crypttab so the drive auto-unlocks on boot via the keyfile.
-                        local luks_uuid
-                        luks_uuid=$(blkid -s UUID -o value "$format_dev" 2>/dev/null || true)
-                        if [[ -n "$luks_uuid" ]]; then
-                            if ! grep -q "$mapper_name" /etc/crypttab 2>/dev/null; then
-                                echo "$mapper_name UUID=$luks_uuid $keyfile luks,nofail" >> /etc/crypttab
-                                _ok "Added /etc/crypttab entry (auto-unlock on boot via keyfile)"
-                            fi
-                            _info "fstab should reference /dev/mapper/$mapper_name (handled below)."
-                            # Record the mapper device so the fstab step targets it.
-                            PABS_LUKS_MAPPER="/dev/mapper/$mapper_name"
-                            export PABS_LUKS_MAPPER
-                        fi
-                        echo ""
-                        _warn "IMPORTANT: keep the LUKS passphrase in your password manager."
-                        _warn "If $keyfile is lost, the passphrase is the only way back into the drive."
-                    else
-                        _err "luksFormat failed — drive may be in an inconsistent state. Check $format_dev."
-                    fi
+                    _usb_luks_format "$format_dev" "$luks_pw" "$vol_label"                         || _warn "LUKS setup did not finish. Check $format_dev before you use it."
                 else
                     _info "Formatting $format_dev as ext4 (label: $vol_label)..."
                     if mkfs.ext4 -L "$vol_label" -m 0 "$format_dev" 2>&1 | sed 's/^/    /'; then
@@ -244,6 +264,10 @@ _step_usb() {
     if [[ -n "${PABS_LUKS_MAPPER:-}" ]]; then
         if grep -q "$PABS_LUKS_MAPPER" /etc/fstab 2>/dev/null; then
             _ok "fstab entry already present for $PABS_LUKS_MAPPER"
+        elif grep -qE "^[^#[:space:]]+[[:space:]]+${mount_point}[[:space:]]" /etc/fstab 2>/dev/null; then
+            _warn "/etc/fstab already mounts another device at $mount_point."
+            _info "Nothing changed. For the new drive, replace that line with:"
+            _dim "  $PABS_LUKS_MAPPER  $mount_point  ext4  defaults,nofail  0  0"
         elif _ask_yn "Add fstab entry for the encrypted volume? (recommended)"; then
             echo "$PABS_LUKS_MAPPER  $mount_point  ext4  defaults,nofail  0  0" >> /etc/fstab
             _ok "fstab entry added (encrypted volume $PABS_LUKS_MAPPER)"

@@ -1566,3 +1566,25 @@ _source_wizard_step() {
     [[ "$output" == *"nothing to push"* ]]
     [[ "$output" != *"syntax error"* ]]
 }
+
+@test "wizard: a second LUKS stick gets its own keyfile, mapper and crypttab line" {
+    _source_wizard_step usb
+    export PABS_LUKS_KEY_DIR="$BATS_TEST_TMPDIR/keys"
+    export PABS_CRYPTTAB="$BATS_TEST_TMPDIR/crypttab"
+    mkdir -p "$PABS_LUKS_KEY_DIR"
+    echo old-key > "$PABS_LUKS_KEY_DIR/luks-PABS-BACKUP.key"
+    local old="pabs-PABS-BACKUP UUID=11111111-0000 $PABS_LUKS_KEY_DIR/luks-PABS-BACKUP.key luks,nofail"
+    echo "$old" > "$PABS_CRYPTTAB"
+    cryptsetup() { if [[ "$1" == luksUUID ]]; then echo 22222222-aaaa; else cat >/dev/null; fi; }
+    mkfs.ext4() { echo "mkfs ${*: -1}"; }
+    tune2fs() { :; }
+
+    run _usb_luks_format /dev/sdx1 secret PABS-BACKUP < /dev/null
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$PABS_LUKS_KEY_DIR/luks-PABS-BACKUP.key")" = "old-key" ]
+    [ -f "$PABS_LUKS_KEY_DIR/luks-22222222-aaaa.key" ]
+    [ "$(head -1 "$PABS_CRYPTTAB")" = "$old" ]
+    grep -qxF "pabs-backup-22222222 UUID=22222222-aaaa $PABS_LUKS_KEY_DIR/luks-22222222-aaaa.key luks,nofail" "$PABS_CRYPTTAB"
+    [[ "$output" == *"mkfs /dev/mapper/pabs-backup-22222222"* ]]
+}
