@@ -1617,3 +1617,32 @@ _source_wizard_step() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"FAIL "*"DEGRADED"*"Host drive verdict"* ]]
 }
+
+# _step_run with a backup script and a status script that exit as given.
+_wizard_run() {
+    _source_wizard_step run
+    BOLD=""; GREEN=""; RESET=""
+    BACKUP_SCRIPT="$BATS_TEST_TMPDIR/backup.sh" STATUS_SCRIPT="$BATS_TEST_TMPDIR/status.sh"
+    echo "exit $1" > "$BACKUP_SCRIPT"
+    echo "exit $2" > "$STATUS_SCRIPT"
+    run _step_run
+}
+
+@test "wizard: a failed first backup is not reported as complete" {
+    _wizard_run 1 0
+
+    [[ "$output" == *"Backup reported errors"* ]]
+    [[ "$output" != *"Backup complete"* ]]
+    [[ "$output" != *"Dry run complete"* ]]
+    [[ "$output" == *"Health check passed"* ]]
+}
+
+@test "wizard: health check status 2 is a warning, status 1 an error" {
+    _wizard_run 0 2
+    [[ "$output" == *"passed with warnings"* ]]
+    [[ "$output" == *"Backup complete"* ]]
+
+    _wizard_run 0 1
+    [[ "$output" == *"found errors"* ]]
+    [[ "$output" != *"Health check passed"* ]]
+}
