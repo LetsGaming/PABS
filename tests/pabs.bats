@@ -1951,30 +1951,62 @@ _agent_child() {
     grep -q "else exec bash '/opt/pabs-agent/agent.sh' --bundle-output" "$CALLS"
 }
 
-@test "docker: an interrupted quiesced copy restarts the containers" {
+# Runs a quiesced volume copy with the real agent cleanup. $1 is the body of the
+# rsync stub, the rest is a command prefix for the shell.
+_quiesced_copy() {
+    local on_copy="$1"
+    shift
     mkdir -p "$BATS_TEST_TMPDIR/vol"
-    local sig
-    for sig in TERM PIPE; do
-        : > "$BATS_TEST_TMPDIR/docker-calls"
-        strict_run "
-            export PABS_AGENT_ETC_CONFIG='$BATS_TEST_TMPDIR/none'
-            source '$PABS_DIR/src/vm-agent/agent.sh'
-            STAGE_DIR='$BATS_TEST_TMPDIR/agent-stage'; mkdir -p \"\$STAGE_DIR\"
-            DOCKER_QUIESCE_STACKS=true
-            source '$PABS_DIR/src/vm-agent/types/docker.sh'
-            docker() {
-                case \"\$1\" in
-                    volume) echo '$BATS_TEST_TMPDIR/vol' ;;
-                    ps)     echo c1 ;;
-                    *)      echo \"\$1\" >> '$BATS_TEST_TMPDIR/docker-calls' ;;
-                esac
-            }
-            rsync() { kill -$sig \$\$; }
-            _backup_named_volume db_data"
+    : > "$BATS_TEST_TMPDIR/docker-calls"
+    run "$@" bash -c "set -euo pipefail
+        export PABS_AGENT_ETC_CONFIG='$BATS_TEST_TMPDIR/none'
+        source '$PABS_DIR/src/vm-agent/agent.sh'
+        STAGE_DIR='$BATS_TEST_TMPDIR/agent-stage'; mkdir -p \"\$STAGE_DIR\"
+        DOCKER_QUIESCE_STACKS=true
+        source '$PABS_DIR/src/vm-agent/types/docker.sh'
+        docker() {
+            case \"\$1\" in
+                volume) echo '$BATS_TEST_TMPDIR/vol' ;;
+                ps)     echo c1 ;;
+                *)      echo \"\$1\" >> '$BATS_TEST_TMPDIR/docker-calls' ;;
+            esac
+        }
+        rsync() { $on_copy; }
+        _backup_named_volume db_data"
+}
 
-        [ "$status" -ne 0 ]
-        [ "$(cat "$BATS_TEST_TMPDIR/docker-calls")" = $'stop\nstart' ]
-    done
+_assert_interrupted_and_restarted() {
+    [ "$status" -ne 0 ]
+    [ "$(cat "$BATS_TEST_TMPDIR/docker-calls")" = $'stop
+start' ]
+}
+
+@test "docker: an interrupted quiesced copy restarts the containers" {
+    _quiesced_copy 'kill -TERM $$'
+    _assert_interrupted_and_restarted
+
+    # Some CI runners start jobs with SIGPIPE ignored, and bash cannot undo that.
+    local -a deliver=()
+    if env --default-signal=PIPE true 2>/dev/null; then
+        deliver=(env --default-signal=PIPE)
+    elif ! bash -c 'kill -PIPE $$; exit 0'; then
+        :
+    else
+        skip "SIGPIPE cannot be delivered here"
+    fi
+    _quiesced_copy 'kill -PIPE $$' ${deliver[@]+"${deliver[@]}"}
+    _assert_interrupted_and_restarted
+}
+
+@test "docker: containers restart when SIGPIPE is ignored and writing the log fails" {
+    local broken="$BATS_TEST_TMPDIR/broken-pipe"
+    mkfifo "$broken" || skip "needs fifos"
+
+    # From the copy on, stderr is a pipe without a reader, as after a lost
+    # SSH connection.
+    _quiesced_copy "exec 5<>'$broken' 6>'$broken' 5<&-; exec 2>&6"         bash -c 'trap "" PIPE; exec "$@"' _
+
+    _assert_interrupted_and_restarted
 }
 
 @test "agent: removes bundles and staging folders older than a day, never a link target" {
