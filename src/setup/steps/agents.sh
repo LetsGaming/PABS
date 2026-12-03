@@ -187,7 +187,7 @@ _agents_add_one() {
         *) _info "Auto-detect selected — no type flags needed" ;;
     esac
 
-    local -a install_cmd=("bash" "$INSTALL_AGENT" "${vm_user}@${vm_host}")
+    local -a install_cmd=("bash" "$INSTALL_AGENT" "${vm_user}@${vm_host}" --label "$vm_label")
     local agent_key
     agent_key=$(_cfg_get "VM_SSH_KEY")
     [[ -n "$agent_key" && -f "$agent_key" ]] && install_cmd+=(--key "$agent_key")
@@ -205,17 +205,17 @@ _agents_add_one() {
     _dim "Running: ${install_cmd[*]}"
     echo ""
 
+    # install-agent.sh registers the VM in VM_AGENTS itself.
     if "${install_cmd[@]}"; then
         _ok "Agent deployed to ${vm_host}"
-        _cfg_append_vm_agent "${vm_label}  ${vm_host}  ${vm_user}  /opt/pabs-agent/agent.sh"
-        _ok "Added to VM_AGENTS: $vm_label → $vm_host (user: $vm_user)"
+        CHANGED=true
     else
         _err "Agent deployment failed for ${vm_host}"
         _info "Possible causes: SSH not reachable, wrong user, key not copied to VM."
         _info "Retry later with:"
         local _port_hint=""
         [[ -n "$vm_port" ]] && _port_hint=" --port $vm_port"
-        _dim "  bash install-agent.sh ${vm_user}@${vm_host}${_port_hint}${set_flags[*]:+ ${set_flags[*]}}"
+        _dim "  bash install-agent.sh ${vm_user}@${vm_host} --label ${vm_label}${_port_hint}${set_flags[*]:+ ${set_flags[*]}}"
     fi
 }
 

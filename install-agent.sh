@@ -103,6 +103,11 @@ CONFIG="$SCRIPT_DIR/config.sh"
 # shellcheck source=src/setup/config_editor.sh
 source "$SCRIPT_DIR/src/setup/config_editor.sh"
 
+if [[ -n "$LABEL" && ! "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "Invalid --label (allowed: A-Z a-z 0-9 . _ -)"
+    exit 1
+fi
+
 # Derive host and user parts early — used throughout the rest of the script
 HOST_PART="${TARGET##*@}"
 SSH_USER="${TARGET%%@*}"
@@ -368,9 +373,25 @@ log "  User:   $SSH_USER"
 
 ENTRY="${LABEL}  ${HOST_PART}  ${SSH_USER}  ${REMOTE_DIR}/agent.sh"
 
-# Check for a duplicate entry before inserting
-if grep -Fq "\"${LABEL}  ${HOST_PART}" "$CONFIG_FILE" 2>/dev/null; then
-    log "  ✓ VM already present in VM_AGENTS — skipping"
+# One entry per host and per label. Compared with the sourced array, so any
+# spacing or quoting counts.
+REGISTERED_LABEL=""
+LABEL_HOST=""
+while read -r entry_label entry_host _; do
+    if [[ "$entry_host" == "$HOST_PART" ]]; then
+        REGISTERED_LABEL="$entry_label"
+        break
+    fi
+    [[ "$entry_label" != "$LABEL" ]] || LABEL_HOST="$entry_host"
+done < <(_cfg_vm_agents)
+
+if [[ -n "$REGISTERED_LABEL" ]]; then
+    log "  ✓ $HOST_PART is already in VM_AGENTS as \"$REGISTERED_LABEL\" — entry left unchanged"
+    LABEL="$REGISTERED_LABEL"
+elif [[ -n "$LABEL_HOST" ]]; then
+    log "ERROR: label \"$LABEL\" already belongs to $LABEL_HOST. The agent is deployed but NOT registered."
+    log "Run again with --label <other name>."
+    exit 1
 else
     if ! _cfg_append_vm_agent "$ENTRY"; then
         log "ERROR: could not add the entry to VM_AGENTS in $CONFIG. Add it by hand: \"$ENTRY\""

@@ -1412,3 +1412,47 @@ _source_config_editor() {
     run warn_expanding_secrets "$file" echo
     [[ "$output" != *'ab$cd'* ]]
 }
+
+# ---------------------------------------------------------------------------
+# Agent registration
+# ---------------------------------------------------------------------------
+
+# Runs the wizard's "add a VM" dialog with the given answers, against a fake
+# installer that records its arguments and stdin.
+_wizard_add_vm() {
+    CONFIG="$BATS_TEST_TMPDIR/config.sh"
+    cp "$PABS_DIR/config.template.sh" "$CONFIG"
+    export WIZ_ARGS="$BATS_TEST_TMPDIR/args" WIZ_STDIN="$BATS_TEST_TMPDIR/stdin"
+    INSTALL_AGENT="$BATS_TEST_TMPDIR/fake-install.sh"
+    printf '%s\n' 'printf "%s\n" "$*" > "$WIZ_ARGS"' \
+        '[[ "$*" != *--set-stdin* ]] || cat > "$WIZ_STDIN"' \
+        "exit ${WIZ_RC:-0}" > "$INSTALL_AGENT"
+    source "$PABS_DIR/src/setup/ui.sh"
+    source "$PABS_DIR/src/setup/config_editor.sh"
+    source "$PABS_DIR/src/setup/steps/agents.sh"
+    AUTO_YES=false
+    run _agents_add_one <<< "$(printf '%s\n' "$@")"
+}
+
+@test "wizard: passes the label to install-agent and leaves registration to it" {
+    _wizard_add_vm 192.0.2.9 root web 5
+
+    [ "$status" -eq 0 ]
+    grep -q -- '--label web' "$WIZ_ARGS"
+    [ -z "$(_cfg_vm_agents)" ]
+}
+
+@test "install-agent: one VM_AGENTS entry per host and per label" {
+    make_guest
+
+    install_agent --label web
+    [ "$status" -eq 0 ]
+    install_agent
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'already in VM_AGENTS as "web"'* ]]
+    run bash "$APP/install-agent.sh" root@192.0.2.2 --dir "$GUEST" --label web
+    [ "$status" -ne 0 ]
+
+    [ "$(config_value "$APP/config.sh" VM_AGENTS)" = "web  192.0.2.1  root  $GUEST/agent.sh" ]
+    [ "$(grep -c 'agent.sh"$' "$APP/config.sh")" -eq "$(( $(grep -c 'agent.sh"$' "$PABS_DIR/config.template.sh") + 1 ))" ]
+}
