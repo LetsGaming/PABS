@@ -86,8 +86,14 @@ dispatch_alert() {
     # never interpolated into Python code — so there is no injection surface.
     if [[ -n "${DISCORD_WEBHOOK:-}" ]]; then
         local json
-        json=$(python3 -c \
-            'import json,sys; print(json.dumps({"content":sys.argv[1]}))' \
+        # Discord rejects content above 2000 characters, and the text holds names
+        # that come from the guests, which must not mention anyone.
+        json=$(python3 -c '
+import json, sys
+text = sys.argv[1]
+if len(text) > 2000:
+    text = text[:1980] + " [truncated]"
+print(json.dumps({"content": text, "allowed_mentions": {"parse": []}}))' \
             "$full_msg")
         # Delivery is best-effort and never fails the backup, but a permanently
         # broken webhook should be discoverable — record the outcome in the log.
