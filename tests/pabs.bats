@@ -2515,4 +2515,12 @@ _mail_sandbox() {
     [ "$status" -eq 0 ]
     grep -q 'SUCCESS.*volume x NOT backed up' "$SB/mail"
 }
-
+
+@test "offsite_sync: logs the encryption mode" {
+    _offsite_run
+    zstd() { cat; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    grep -qx 'LOG:   Encryption: none' "$BATS_TEST_TMPDIR/out"
+}

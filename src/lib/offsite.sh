@@ -269,11 +269,8 @@ offsite_sync() {
     #                         public key. The private key needed to DECRYPT never
     #                         touches this host, which is the stronger model for
     #                         the "host is compromised / USB is lost" threat.
-    local enc_method encrypted="false"
+    local enc_method
     enc_method=$(offsite_encryption_mode)
-    if [[ "$enc_method" != "none" ]]; then
-        encrypted="true"
-    fi
 
     local problem
     problem=$(offsite_encryption_problem)
@@ -285,7 +282,7 @@ offsite_sync() {
 
     log "Offsite sync starting"
     log "  Remote   : $RCLONE_REMOTE"
-    log "  Encrypted: $encrypted${encrypted:+ ($enc_method)}"
+    log "  Encryption: $enc_method"
 
     # --- Build archive on the staging filesystem (audit SEC-02) -------------
     # NOT /tmp: on many Proxmox installs /tmp is tmpfs (RAM-backed), so an
