@@ -45,6 +45,9 @@
 
 set -Eeuo pipefail
 
+# Bundles hold secrets and lie in a shared temporary directory.
+umask 077
+
 # Trap ERR to log the exact line that triggered set -e, making silent
 # failures visible in the PABS backup log. The trap fires before exit.
 trap 'echo "[pabs-agent] FATAL: exited with code $? at line $LINENO (${BASH_COMMAND})" >&2' ERR
@@ -138,7 +141,9 @@ _copy_to_stage() {
         return
     fi
     [[ "$src" == /* ]] || base=.
-    tar -C "$base" -cf - "${src#/}" | tar -C "$STAGE_DIR" -xf -
+    # Parent directories that tar creates on the way get the umask, and a restore
+    # may copy them back onto the system.
+    tar -C "$base" -cf - "${src#/}" | ( umask 022; tar -C "$STAGE_DIR" -xf - )
 }
 
 # Copy a path into the staging tree, preserving its absolute path.

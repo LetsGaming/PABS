@@ -24,6 +24,22 @@ check_dependencies() {
     die "Missing required command(s): ${missing[*]}. PATH=$PATH"
 }
 
+# Anyone can create a directory in /var/tmp first, and would then own the parent
+# of the staging tree and of the lock file. A link counts by its own owner and by
+# that of its target.
+check_stage_base_owner() {
+    local base="$LOCAL_STAGE_BASE" owner
+    [[ -e "$base" || -L "$base" ]] || return 0
+    for owner in "$(stat -c %u "$base")" "$(stat -L -c %u "$base" 2>/dev/null)"; do
+        [[ "$owner" == "$EUID" ]]             || die "LOCAL_STAGE_BASE $base is not owned by root (owner uid: ${owner:-unknown}). Check who created it, then remove it or set another LOCAL_STAGE_BASE."
+    done
+}
+
+# Also covers backups written before they were restricted.
+restrict_backup_root() {
+    chmod 700 "$BACKUP_ROOT" 2>/dev/null         || log_warn "Could not restrict $BACKUP_ROOT to root: other users may read the backups"
+}
+
 check_usb_mounted() {
     # UUID validation — ensures we write to the exact partition we expect,
     # not just whatever happens to be mounted at USB_MOUNT.

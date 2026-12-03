@@ -33,6 +33,9 @@
 
 set -euo pipefail
 
+# Backups hold private keys and secrets: nothing written here is for other users.
+umask 077
+
 # Resolve the directory this script lives in, regardless of how it was called
 PABS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -146,6 +149,8 @@ fi
 validate_config
 
 maybe_run "mkdir $BACKUP_ROOT $LOCAL_STAGE_BASE" mkdir -p "$BACKUP_ROOT" "$LOCAL_STAGE_BASE"
+check_stage_base_owner
+maybe_run "restrict $BACKUP_ROOT to root" restrict_backup_root
 
 # Log rotation — when backup.log exceeds 2 MB, shift existing rotated logs
 # (.1 → .2 → ... → .5) and move the current log to .1. backup.log.5 is

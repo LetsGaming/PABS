@@ -2202,3 +2202,67 @@ restore_script() { run bash "$BACKUP/proxmox-restore.sh" "$@"; }
     ! grep -q 'configs.*APT sources, /etc/pve$' "$FINAL_DIR/DISASTER-RECOVERY.md"
     grep -q 'etc-pve.tar' "$FINAL_DIR/DISASTER-RECOVERY.md"
 }
+
+# ---------------------------------------------------------------------------
+# Who may read the backup data
+# ---------------------------------------------------------------------------
+
+@test "backup.sh: writes with umask 077 and restricts BACKUP_ROOT, not the stage" {
+    make_sandbox
+    printf '
+section_cron_jobs() { umask > "$SB/umask"; }
+' >> "$SB/app/src/lib/sections.sh"
+    chmod() { echo "$*" >> "$SB/chmods"; command chmod "$@"; }
+    export -f chmod
+
+    run_backup
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$SB/umask")" = "0077" ]
+    grep -qxF "700 $SB_ROOT" "$SB/chmods"
+    ! grep -qx "[0-7]* $SB_STAGE" "$SB/chmods"
+}
+
+@test "backup.sh: refuses a staging base that another user owns" {
+    make_sandbox
+    stat() {
+        if [[ "${*: -1}" == "$SB_STAGE" ]]; then echo 4242; else command stat "$@"; fi
+    }
+    export -f stat
+
+    run_backup
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not owned by root"* ]]
+    [ ! -e "$SB_STAGE/.backup.lock" ]
+    [ -z "$(ls "$SB_ROOT" | grep -v backup.log)" ]
+}
+
+@test "agent: collects and bundles with umask 077" {
+    make_agent
+    agent_config 'PABS_TYPE=generic'
+    rsync() { umask > "$BATS_TEST_TMPDIR/umask"; mkdir -p "${*: -1}/etc"; }
+    export -f rsync
+
+    run_agent
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$BATS_TEST_TMPDIR/umask")" = "0077" ]
+}
+
+@test "agent stage_path: the tar fallback does not restrict the parent directories" {
+    mkdir -p "$BATS_TEST_TMPDIR/src/dir" "$BATS_TEST_TMPDIR/stage"
+    echo x > "$BATS_TEST_TMPDIR/src/dir/file"
+    strict_run "
+        source '$PABS_DIR/src/vm-agent/agent.sh'
+        command() { [[ \"\$1 \$2\" != '-v rsync' ]] || return 1; builtin command \"\$@\"; }
+        tar() {
+            [[ \" \$* \" != *' -xf '* ]] || umask > '$BATS_TEST_TMPDIR/umask'
+            builtin command tar \"\$@\"
+        }
+        STAGE_DIR='$BATS_TEST_TMPDIR/stage'
+        stage_path '$BATS_TEST_TMPDIR/src/dir/file'"
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$BATS_TEST_TMPDIR/umask")" = "0022" ]
+}
