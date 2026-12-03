@@ -955,3 +955,76 @@ _core_child() {
     [ "$status" -eq 0 ]
     [[ "$output" != *"TOUCH"* ]]
 }
+
+# ---------------------------------------------------------------------------
+# Complete and incomplete backups
+# ---------------------------------------------------------------------------
+
+@test "rotate_old_backups: keeps the newest backup that has data for every agent" {
+    _source_manifest
+    VM_AGENTS=("vm1 192.0.2.1 root /a.sh")
+    _make_backups 3
+    mkdir -p "$BACKUP_ROOT/2025-01-01_03-00-00/vm-agents/vm1" \
+             "$BACKUP_ROOT/2025-01-02_03-00-00/vm-agents/vm1"
+    echo bundle > "$BACKUP_ROOT/2025-01-01_03-00-00/vm-agents/vm1/b.tar.zst"
+    KEEP_BACKUPS=1
+
+    rotate_old_backups
+
+    [ -d "$BACKUP_ROOT/2025-01-01_03-00-00" ]
+    [ ! -d "$BACKUP_ROOT/2025-01-02_03-00-00" ]
+    [ -d "$BACKUP_ROOT/2025-01-03_03-00-00" ]
+}
+
+@test "rotate_old_backups: a backup with an INCOMPLETE marker does not replace a complete one" {
+    _source_manifest
+    _make_backups 2
+    : > "$BACKUP_ROOT/2025-01-02_03-00-00/INCOMPLETE"
+    KEEP_BACKUPS=1
+
+    rotate_old_backups
+
+    [ -d "$BACKUP_ROOT/2025-01-01_03-00-00" ]
+    [ -d "$BACKUP_ROOT/2025-01-02_03-00-00" ]
+}
+
+@test "backup.sh: the space purge skips the newest complete backup" {
+    make_sandbox
+    sandbox_config 'VM_AGENTS=("vm1 192.0.2.1 root /a.sh")'
+    sandbox_backup 2025-01-01_03-00-00 vm1
+    sandbox_backup 2025-01-02_03-00-00
+    export SB_USB_FULL_WHILE=2025-01-02_03-00-00
+
+    run_backup
+
+    [ "$status" -eq 0 ]
+    [ -d "$SB_ROOT/2025-01-01_03-00-00" ]
+    [ ! -d "$SB_ROOT/2025-01-02_03-00-00" ]
+}
+
+@test "backup.sh: a run with a failed agent commits a backup marked INCOMPLETE" {
+    make_sandbox
+    sandbox_config 'VM_AGENTS=("vm1 192.0.2.1 root /a.sh")'
+    export SB_FAIL_AGENTS=vm1
+
+    run_backup
+
+    [ "$status" -eq 1 ]
+    local backup
+    backup=$(find "$SB_ROOT" -mindepth 1 -maxdepth 1 -type d)
+    [ -f "$backup/INCOMPLETE" ]
+    grep -q 'INCOMPLETE' "$backup/MANIFEST.sha256"
+}
+
+@test "generate_and_verify_manifest: an INCOMPLETE marker alone is not a backup" {
+    _source_manifest
+    die() { echo "DIE: $*"; exit 1; }
+    STAGE_DIR="$BATS_TEST_TMPDIR/stage-marker"
+    mkdir -p "$STAGE_DIR"
+    mark_incomplete "all sections failed"
+
+    run generate_and_verify_manifest
+
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"DIE:"* ]]
+}

@@ -2,7 +2,7 @@
 # =============================================================================
 # lib/backups.sh: read-only queries on the backups under BACKUP_ROOT
 #
-# Depends on nothing, so backup.sh and pabs-status.sh can both source it.
+# Needs only the VM_AGENTS array from config.sh, so backup.sh and pabs-status.sh can both source it.
 # =============================================================================
 
 # True while another process holds the lock on FILE. The file itself stays
@@ -25,6 +25,32 @@ _list_dated_dirs() {
 # Prints every committed backup directory under ROOT, oldest first. Only
 # date-named directories count: rotation and purge delete what this returns.
 list_backup_dirs() { _list_dated_dirs "$1" ""; }
+
+# A backup is complete when its run recorded no failure (INCOMPLETE marker) and
+# it holds data for every agent configured now.
+backup_is_complete() {
+    local dir="$1" entry label
+
+    [[ ! -e "$dir/INCOMPLETE" ]] || return 1
+    for entry in ${VM_AGENTS[@]+"${VM_AGENTS[@]}"}; do
+        read -r label _ <<< "$entry"
+        [[ -n "$label" ]] || continue
+        [[ -n "$(ls -A "$dir/vm-agents/$label" 2>/dev/null)" ]] || return 1
+    done
+}
+
+# Prints the newest complete backup under ROOT, or nothing.
+newest_complete_backup() {
+    local dir newest=""
+    while IFS= read -r dir; do
+        if backup_is_complete "$dir"; then
+            newest="$dir"
+        fi
+    done < <(list_backup_dirs "$1")
+    if [[ -n "$newest" ]]; then
+        printf '%s\n' "$newest"
+    fi
+}
 
 # Prints the USB transfers that never reached the final rename.
 list_interrupted_transfers() { _list_dated_dirs "$1" ".tmp"; }

@@ -99,9 +99,7 @@ stub_system() {
             [[ ! -d "$SB_ROOT/$SB_USB_FULL_WHILE" ]] || free=1
         fi
         if [[ -n "$free" && "${*: -1}" == "$SB_USB" ]]; then
-            printf 'Filesystem 1K-blocks Used Available Use%% Mounted
-fake 1 1 %s 1%% /
-' "$free"
+            printf 'Filesystem 1K-blocks Used Available Use%% Mounted\nfake 1 1 %s 1%% /\n' "$free"
         else
             command df "$@"
         fi
@@ -109,8 +107,7 @@ fake 1 1 %s 1%% /
     # SB_STAGE_KB fakes the size of the staged tree.
     du() {
         if [[ -n "${SB_STAGE_KB:-}" && "$1" == "-sk" && "$2" == "$SB_STAGE/"* ]]; then
-            printf '%s	%s
-' "$SB_STAGE_KB" "$2"
+            printf '%s\t%s\n' "$SB_STAGE_KB" "$2"
         else
             command du "$@"
         fi

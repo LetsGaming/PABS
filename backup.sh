@@ -212,6 +212,10 @@ if [[ "$DRY_RUN" == "true" ]]; then
     exit 0
 fi
 
+if [[ $ERRORS -gt 0 ]]; then
+    mark_incomplete "$ERRORS error(s) while staging. See backup.log."
+fi
+
 # Verify integrity on local SSD before a single byte goes to USB.
 # A failed check aborts cleanly; _on_exit cleans up STAGE_DIR.
 generate_and_verify_manifest

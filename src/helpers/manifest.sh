@@ -10,6 +10,11 @@
 # touched with unverified data. A second verification runs post-USB-transfer.
 # -----------------------------------------------------------------------------
 
+# Records in the staged tree why this backup is not a full restore point.
+mark_incomplete() {
+    printf '%s\n' "$1" >> "$STAGE_DIR/INCOMPLETE"
+}
+
 generate_and_verify_manifest() {
     log "Generating SHA256 manifest in staging..."
 
@@ -30,7 +35,8 @@ generate_and_verify_manifest() {
 
     local file_count
     file_count=$(wc -l < "$manifest")
-    if [[ "$file_count" -eq 0 ]]; then
+    # The INCOMPLETE marker alone is not a backup.
+    if ! grep -qv '[ *]\./INCOMPLETE$' "$manifest"; then
         die "Manifest is empty — all backup sections may have failed. Aborting."
     fi
     log "  Manifest written ($file_count files). Verifying on local stage..."
@@ -101,6 +107,7 @@ remove_interrupted_transfers() {
 # ROTATION
 # Removes the oldest completed backup directories once we exceed KEEP_BACKUPS.
 # Called only after a new backup has been successfully committed to USB.
+# The newest complete backup always stays, so up to KEEP_BACKUPS + 1 remain.
 # -----------------------------------------------------------------------------
 
 rotate_old_backups() {
@@ -114,15 +121,23 @@ rotate_old_backups() {
 
     log "Rotating old backups (keeping last $KEEP_BACKUPS)..."
 
+    local dir protected
+    local -a old_backups=()
     mapfile -t old_backups < <(list_backup_dirs "$BACKUP_ROOT" | head -n -"$KEEP_BACKUPS")
 
-    if [[ ${#old_backups[@]} -gt 0 ]]; then
-        for dir in "${old_backups[@]}"; do
-            log "  Removing: $dir"
-            rm -rf "$dir"
-        done
-        sync
-    else
+    if [[ ${#old_backups[@]} -eq 0 ]]; then
         log "  Nothing to rotate."
+        return 0
     fi
+
+    protected=$(newest_complete_backup "$BACKUP_ROOT")
+    for dir in "${old_backups[@]}"; do
+        if [[ "$dir" == "$protected" ]]; then
+            log "  Keeping: $dir (newest complete backup)"
+            continue
+        fi
+        log "  Removing: $dir"
+        rm -rf "$dir"
+    done
+    sync
 }
