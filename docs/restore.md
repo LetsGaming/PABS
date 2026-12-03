@@ -38,6 +38,8 @@ ls /mnt/backup-usb/proxmox-backup/
 # 2026-05-25_03-00-00/   ← most recent
 ```
 
+Folders with a `.bad` suffix failed verification on USB. Do not restore from them. A folder with an `INCOMPLETE` file holds a run with errors: read that file and `backup.log` first.
+
 Use the most recent backup unless the issue you are recovering from was introduced in the latest run — in that case use an older one.
 
 ---
@@ -60,13 +62,19 @@ chmod +x proxmox-restore.sh
 ./proxmox-restore.sh
 ```
 
-The script prompts before each section. Skip anything you do not need.
+The script verifies all checksums first and stops on a mismatch. `--force` continues anyway:
+
+```bash
+./proxmox-restore.sh --force
+```
+
+The script prompts before each step. With `--section` it does not prompt.
 
 ### Target a single section
 
 ```bash
 ./proxmox-restore.sh --section ssh        # SSH keys and daemon config only
-./proxmox-restore.sh --section configs    # /etc/pve/, network, hosts, resolv.conf
+./proxmox-restore.sh --section configs    # network, hosts, resolv.conf, APT sources
 ./proxmox-restore.sh --section cron       # crontabs
 ./proxmox-restore.sh --section firewall   # nftables, iptables, PVE firewall
 ./proxmox-restore.sh --section packages   # dpkg package selections
@@ -108,7 +116,7 @@ chmod +x proxmox-restore.sh
 
 Restore order matters:
 
-1. `configs` — network, `/etc/pve/`, hosts. Reboot if network config changes.
+1. `configs`: network, hosts, resolv.conf, APT sources. Reboot if the network config changes.
 2. `ssh` — restore before trying to SSH in from another machine.
 3. `firewall` — restore after network is confirmed working.
 4. `cron` — restore after services are up.
@@ -127,6 +135,9 @@ tar -tf etc-pve.tar
 
 # Restore a single file
 tar -C / -xf etc-pve.tar etc/pve/storage.cfg
+
+# Read a file without writing to /etc/pve
+tar -xOf etc-pve.tar etc/pve/user.cfg
 
 # Restore all firewall rules
 tar -C / -xf etc-pve.tar --wildcards 'etc/pve/firewall/*'
@@ -234,32 +245,36 @@ tar -I zstd -xf vm-agents/my-vm/pabs-bundle-my-vm-<date>.tar.zst \
 
 ### Docker
 
+Compose files and volume data keep their absolute paths inside the bundle.
+
 ```bash
 cd /tmp/restore-my-vm
 
-# Restore compose projects
-cp -r compose/ /opt/stacks/      # adjust path to match your setup
+# restore-notes.txt lists the compose files and volumes with their paths
+less restore-notes.txt
 
-# Bring services up
-cd /opt/stacks/myapp
-docker compose up -d
+# Copy a project back, then start it
+cp -a opt/stacks/myapp /opt/stacks/        # adjust to the paths in the notes
+cd /opt/stacks/myapp && docker compose up -d
 ```
 
 If Portainer stack exports are present (`portainer-stacks/`), import them via the Portainer UI or API.
 
 ### Home Assistant OS
 
-The bundle contains a native HA snapshot (`.tar`). Restore via:
+The bundle directory holds the native snapshot (`pabs-bundle-<label>-<date>.tar`) and, next to it, a `.meta.tar.zst` or `.meta.tar.gz` archive with `restore-notes.txt` and your `EXTRA_PATHS`. The notes name the snapshot slug.
 
-**HA UI:** Settings → System → Backups → ⋮ → Upload backup → select the `.tar` → Restore
+```bash
+tar -xOf pabs-bundle-<label>-<date>.meta.tar.zst ./restore-notes.txt
+```
 
-**CLI (SSH add-on):**
+**HA UI:** Settings, System, Backups, Upload backup, select the `.tar`, then Restore.
+
+**CLI (SSH add-on):** the same snapshot also stays on the Home Assistant host (see `HAOS_KEEP_ON_HOST`). If it is still there:
 
 ```bash
 ha backup restore <slug>
 ```
-
-The slug is the filename without the `.tar` extension, visible in the HA UI after uploading.
 
 ### Minecraft
 
@@ -268,7 +283,7 @@ cd /tmp/restore-my-vm
 
 # restore-notes.txt contains the full procedure for this instance.
 # General approach: stop the server, extract the archive, start.
-tar -I zstd -xf weekly-archives/survival-world-2026-05-25.tar.zst \
+tar -I zstd -xf minecraft/<instance>/archives/<archive>.tar.zst \
     -C /home/minecraft/minecraft-server/
 ```
 
@@ -281,7 +296,7 @@ rsync -a etc/ /etc/
 rsync -a usr/local/bin/ /usr/local/bin/
 
 # Restore packages (requires internet)
-dpkg --set-selections < package-list.txt
+dpkg --set-selections < system-state/dpkg-selections.txt
 apt-get dselect-upgrade
 ```
 
@@ -293,7 +308,7 @@ The restore script handles VM bundle restore with prompts:
 ./proxmox-restore.sh --section vm-agents
 ```
 
-It lists each bundle with its `restore-notes.txt` and prints the commands to inspect and extract it. It does not extract anything itself. Follow the notes inside each bundle for the type-specific steps.
+It lists each bundle (`.tar.zst`, or `.tar` for Home Assistant) and prints the commands to inspect it, extract it and read its notes. It does not extract anything itself.
 
 ---
 
@@ -301,7 +316,7 @@ It lists each bundle with its `restore-notes.txt` and prints the commands to ins
 
 | Section | What is restored | Notes |
 | :------ | :--------------- | :---- |
-| `configs` | `/etc/pve/`, `/etc/network/`, `/etc/hosts`, `/etc/hostname`, `/etc/resolv.conf`, APT sources | Restore first; reboot if network config changes |
+| `configs` | `/etc/network/`, `/etc/hosts`, `/etc/hostname`, `/etc/resolv.conf`, APT sources | `/etc/pve` is not restored: the section only prints how to take single files out of `etc-pve.tar` |
 | `ssh` | `/etc/ssh/`, `/root/.ssh/` | Includes host keys and `authorized_keys` |
 | `firewall` | `/etc/nftables.conf`, `/etc/iptables/`, `/etc/pve/firewall/` | Only formats present at backup time are restored |
 | `cron` | `/etc/crontab`, `/etc/cron.d/`, `/var/spool/cron/` | |

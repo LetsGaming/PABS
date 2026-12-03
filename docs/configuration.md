@@ -26,7 +26,7 @@ USB_MOUNT="/mnt/backup-usb"
 
 **Type:** string | **Default:** `""` (disabled)
 
-UUID of the USB partition. When set, PABS verifies the partition mounted at `USB_MOUNT` matches this UUID before writing anything — preventing accidental writes to the wrong drive.
+UUID of the USB partition. When set, PABS compares it with the drive that is mounted at `USB_MOUNT` and stops on a mismatch. The UUID of the filesystem or of the LUKS container under it both count. For a new stick, set the new UUID here.
 
 ```bash
 blkid /dev/sdX1    # get the UUID
@@ -41,7 +41,7 @@ TARGET_UUID="a1b2c3d4-e5f6-7890-abcd-ef1234567890"  # recommended
 
 **Type:** positive integer | **Default:** `4`
 
-How many completed backups to keep on USB. Rotation runs after the new backup is successfully committed, so the current run is never deleted.
+How many backups to keep on USB. Rotation runs after the new backup is committed and verified. It never removes the newest complete backup, so up to `KEEP_BACKUPS + 1` can remain. A backup is complete when its run recorded no error and it holds data for every agent in `VM_AGENTS`. A run with errors writes an `INCOMPLETE` file into its backup.
 
 ```bash
 KEEP_BACKUPS=4    # ~1 month at weekly cadence
@@ -80,6 +80,8 @@ LOCAL_STAGE_BASE="/rpool/data/pabs-stage"        # ZFS pool
 LOCAL_STAGE_BASE="/mnt/pve/mystore/pabs-stage"   # Proxmox directory storage
 ```
 
+The directory (and, for a symlink, its target) must be owned by root. PABS stops otherwise. PABS writes all files with `umask 077` and sets `BACKUP_ROOT` to mode 700.
+
 Typical staging size: 300 MB – 3 GB depending on the number and type of VM agents. See [staging size estimates](architecture.md#staging-size-estimates).
 
 ### `LOCAL_STAGE_WARN_GB`
@@ -110,7 +112,7 @@ Each entry is a space-separated string with four fields:
 | :---- | :---------- |
 | `label` | Unique short name. Used as the backup subfolder name and in log output. Lowercase with dashes. |
 | `ip-or-hostname` | Address reachable from the Proxmox host. |
-| `ssh-user` | SSH user on the VM. Typically `root` for LXCs or a dedicated `backup` user. |
+| `ssh-user` | SSH user on the VM. Must be root (uid 0). The agent refuses to run otherwise. |
 | `agent-path` | Full path to `agent.sh` on the remote VM. Default install path: `/opt/pabs-agent/agent.sh`. |
 
 ```bash
@@ -118,7 +120,7 @@ VM_AGENTS=(
     "docker-vm    192.168.1.10   root      /opt/pabs-agent/agent.sh"
     "haos         192.168.1.20   root      /opt/pabs-agent/agent.sh"
     "pihole-lxc   192.168.1.30   root      /opt/pabs-agent/agent.sh"
-    "mc-server    192.168.1.40   alice     /opt/pabs-agent/agent.sh"
+    "mc-server    192.168.1.40   root      /opt/pabs-agent/agent.sh"
 )
 
 VM_AGENTS=()   # skip all VM agent backups
@@ -180,6 +182,24 @@ VM_AGENT_MAX_PARALLEL=1    # sequential (default)
 VM_AGENT_MAX_PARALLEL=3    # up to 3 agents at once
 ```
 
+### `VM_AGENT_TIMEOUT`
+
+**Type:** integer (seconds) | **Default:** `600`
+
+Time limit for one agent run. The guest enforces it with `timeout` when that command exists there. The host waits 90 seconds longer and then ends the connection. `0` disables the limit.
+
+### `VM_AGENT_PULL_TIMEOUT`
+
+**Type:** integer (seconds) | **Default:** `14400` (4 hours)
+
+Time limit for pulling one agent file to the host. A pull with `rsync` also ends when no data moves for 600 seconds. Raise this for very large bundles on a slow link. A `config.sh` without this key uses the default.
+
+```bash
+VM_AGENT_PULL_TIMEOUT=14400
+```
+
+The host pulls only files whose name matches the bundle of the current run, and only if they fit into the free staging space.
+
 ### `VM_AGENT_STAGE_MIN_FREE_KB`
 
 **Type:** integer (KB) | **Default:** `524288` (512 MB)
@@ -195,13 +215,17 @@ VM_AGENT_STAGE_MIN_FREE_KB=1048576   # 1 GB
 
 **Type:** array | **Default:** (see below)
 
-SSH options applied to every VM agent connection during backup runs.
+SSH options applied to every VM agent connection (backup, status and agent update runs).
 
 ```bash
 VM_AGENT_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15
+                   -o ServerAliveInterval=30
+                   -o ServerAliveCountMax=5
                    -o StrictHostKeyChecking=yes
                    -o UserKnownHostsFile=/root/.ssh/pabs_known_hosts)
 ```
+
+Use `-o` options where you can. Set a port per VM with `VM_SSH_PORT_<label>`. `update-agents.sh` falls back to `scp` on a guest without `rsync`, and `scp` reads `-p` differently from `ssh`, so PABS passes a `-p PORT` from this array to `scp` as `-o Port=PORT`.
 
 `StrictHostKeyChecking=yes` requires host keys to be pre-registered via `install-agent.sh`. Do not change to `accept-new` in production — it removes MITM protection on the backup channel.
 
@@ -213,7 +237,7 @@ VM_AGENT_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15
 
 **Type:** string | **Default:** `""` (disabled)
 
-Discord webhook URL. Alerts fire on: backup success, backup failure, low USB space with auto-purge, offsite sync success/failure.
+Discord webhook URL. Alerts fire on: backup success and failure, errors, a purge for space, a drive health warning, a failed verification, a skipped or failed offsite upload, an offsite storage cap that cannot be met, and a run that was rejected because another one is active.
 
 Create a webhook at **Server Settings → Integrations → Webhooks**.
 
@@ -221,13 +245,13 @@ Create a webhook at **Server Settings → Integrations → Webhooks**.
 DISCORD_WEBHOOK="https://discord.com/api/webhooks/..."
 ```
 
-Webhook payloads are JSON-serialised via Python (`json.dumps`) — not shell-interpolated — so message content containing quotes, tabs, or non-ASCII never breaks the payload.
+Payloads are JSON-serialised with Python, cut to 2000 characters, and sent with mentions disabled. The URL is passed to `curl` on stdin. A rejected request (HTTP error) is written to the log.
 
 ### `NOTIFY_EMAIL`
 
 **Type:** string | **Default:** `""` (disabled)
 
-Email address for failure alerts. Requires a working MTA. Fires on failure only.
+Email address for alerts. Requires a working MTA. PABS mails failure and warning alerts, and a success only when it has notices (items that were not backed up).
 
 ```bash
 apt install mailutils    # plus postfix or nullmailer
@@ -254,7 +278,7 @@ BACKUP_ZFS="false"   # non-ZFS setups only
 
 ## Offsite sync
 
-The offsite sync runs after each successful USB commit. Failure is non-fatal — the USB backup is always intact regardless.
+The offsite sync runs after the backup is verified on USB. A failure leaves the USB backup intact and counts as an error of the run.
 
 ### `RCLONE_REMOTE`
 
@@ -286,7 +310,7 @@ RCLONE_EXTRA_OPTS=""                            # no limits
 
 **Type:** path | **Default:** empty (uses `LOCAL_STAGE_BASE`)
 
-Where the offsite archive is assembled before upload. Deliberately **not** `/tmp`: on many Proxmox installs `/tmp` is tmpfs (RAM-backed), and an agent-heavy archive could consume gigabytes of RAM or fail outright. Set this only if you want the scratch space on a different disk-backed path than the staging area.
+Where the offsite archive is written before upload. PABS streams the backup into one file there and skips the upload with an error when the free space is smaller than the backup. Deliberately **not** `/tmp`: on many Proxmox installs `/tmp` is tmpfs (RAM-backed), and an agent-heavy archive could consume gigabytes of RAM or fail outright. Set this only if you want the scratch space on a different disk-backed path than the staging area.
 
 ```bash
 OFFSITE_TMP_DIR=""                          # default: build under LOCAL_STAGE_BASE
@@ -297,7 +321,7 @@ OFFSITE_TMP_DIR="/mnt/pve/mystore/scratch"  # dedicated scratch volume
 
 **Type:** positive integer | **Default:** `1`
 
-Minimum number of offsite backups to always retain. PABS never deletes below this count regardless of `RCLONE_KEEP_MAX` or `RCLONE_MAX_STORAGE_GB`.
+Minimum number of offsite backups to always retain. PABS never prunes below this count regardless of `RCLONE_KEEP_MAX` or `RCLONE_MAX_STORAGE_GB`. It also never prunes the new upload or the last upload of a complete backup (recorded in `BACKUP_ROOT/.offsite-last-complete`).
 
 ```bash
 RCLONE_KEEP_MIN=1
@@ -319,7 +343,7 @@ RCLONE_KEEP_MAX=0    # no count limit — rely on RCLONE_MAX_STORAGE_GB only
 
 **Type:** integer (GB) | **Default:** `0` (unlimited)
 
-Hard cap on total remote storage used by PABS. Oldest backups are pruned to stay under this limit, subject to `RCLONE_KEEP_MIN`.
+Cap on the remote storage used by PABS archives. Other files under the remote path do not count. Oldest archives are pruned first. If the protected archives (see `RCLONE_KEEP_MIN`) exceed the cap, they stay and PABS sends an alert. Pruning runs after the upload, so the remote needs room for the old archives plus the new one.
 
 ```bash
 RCLONE_MAX_STORAGE_GB=0     # unlimited (default)
@@ -340,11 +364,13 @@ RCLONE_ENCRYPTION_PASSWORD=""                    # disabled
 RCLONE_ENCRYPTION_PASSWORD="a strong passphrase"
 ```
 
+Write secrets in single quotes. In double quotes the shell changes `$` and backticks, and PABS warns about that.
+
 ### `RCLONE_ENCRYPTION_METHOD`
 
 **Type:** `"symmetric"` | `"gpg-key"` | **Default:** `""` (means `symmetric`)
 
-`symmetric` uses `RCLONE_ENCRYPTION_PASSWORD`. `gpg-key` encrypts to a recipient public key, so the private key never lives on this host. It needs `RCLONE_ENCRYPTION_RECIPIENT` and the recipient public key in root's keyring (`gpg --import recipient.asc`).
+If encryption is configured but cannot happen (`gpg` is missing, or the method is set and there is no passphrase), PABS uploads nothing and reports an error. `symmetric` uses `RCLONE_ENCRYPTION_PASSWORD`. `gpg-key` encrypts to a recipient public key, so the private key never lives on this host. It needs `RCLONE_ENCRYPTION_RECIPIENT` and the recipient public key in root's keyring (`gpg --import recipient.asc`).
 
 ### `RCLONE_ENCRYPTION_RECIPIENT`
 

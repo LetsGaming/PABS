@@ -1,8 +1,8 @@
 # VM agent backups
 
-PABS backs up VMs and LXCs with a lightweight agent deployed once per guest. The agent auto-detects the VM type, collects only what is needed to restore, and produces a self-contained `.tar.zst` bundle that PABS pulls back to USB during the backup run.
+PABS backs up VMs and LXCs with a lightweight agent deployed once per guest. The agent auto-detects the VM type, collects what is needed to restore, and produces a bundle that PABS pulls back during the backup run. The host connects as root: the agent refuses to run as another user.
 
-No disk images are involved. Each bundle includes a `restore-notes.txt` with type-specific instructions. This repository is not required at restore time.
+No disk images are involved. Each bundle comes with a `restore-notes.txt` with type-specific instructions. This repository is not required at restore time.
 
 ---
 
@@ -58,7 +58,7 @@ Once this returns `OK`, proceed to Step 1.
 
 ### Step 1 — Deploy the agent
 
-Run `install-agent.sh` from the Proxmox host once per VM. It copies the agent files, runs first-time setup on the VM, registers the SSH host key in `/root/.ssh/pabs_known_hosts`, and prints the `VM_AGENTS` line to add to `config.sh`.
+Run `install-agent.sh` from the Proxmox host once per VM. It installs missing tools on the guest (`rsync`, `zstd`, `python3`), copies the agent files, runs the first-time setup, pins the SSH host key in `/root/.ssh/pabs_known_hosts`, and adds the `VM_AGENTS` entry to `config.sh`.
 
 ```bash
 chmod +x /opt/pabs/install-agent.sh
@@ -70,28 +70,27 @@ chmod +x /opt/pabs/install-agent.sh
 ./install-agent.sh root@192.168.1.10 --key /root/.ssh/id_ed25519_pabs_agent
 
 # Custom remote install path
-./install-agent.sh root@192.168.1.10 --dir /home/backup/pabs-agent
+./install-agent.sh root@192.168.1.10 --dir /root/pabs-agent
 
 # Pass configuration at install time
-./install-agent.sh alice@192.168.1.40 \
+./install-agent.sh root@192.168.1.40 \
     --set MINECRAFT_BASE=/home/alice/servers/backups \
     --set MC_KEEP_WEEKLY=2
 ```
 
-### Step 2 — Add to `config.sh`
+### Step 2: Check the entry in `config.sh`
 
-Copy the `VM_AGENTS` line printed by `install-agent.sh`:
+`install-agent.sh` writes the entry itself. There is one entry per host and per label. If the host is already registered, the entry stays as it is. With `--port`, it also stores `VM_SSH_PORT_<label>`.
 
 ```bash
 VM_AGENTS=(
     "docker-vm    192.168.1.10   root     /opt/pabs-agent/agent.sh"
     "haos         192.168.1.20   root     /config/.pabs-agent/agent.sh"
     "pihole-lxc   192.168.1.30   root     /opt/pabs-agent/agent.sh"
-    "mc-server    192.168.1.40   alice    /opt/pabs-agent/agent.sh"
 )
 ```
 
-> **HAOS note:** the agent path for HAOS is `/config/.pabs-agent/agent.sh`, not `/opt/pabs-agent/agent.sh`. `install-agent.sh` prints and registers the correct path automatically when you pass `--set PABS_TYPE=haos` or `--port 22222`.
+For HAOS the agent path is `/config/.pabs-agent/agent.sh`.
 
 ### Step 3 — Test
 
@@ -99,15 +98,25 @@ VM_AGENTS=(
 /opt/pabs/backup.sh --dry-run
 ```
 
+The dry run connects to every agent host over SSH without running the agent. It exits with status 1 if one does not answer.
+
 Run a full backup and verify bundles appear at `/mnt/backup-usb/proxmox-backup/<date>/vm-agents/<label>/`.
 
 ---
 
 ## Configuring agents with `--set`
 
-All agent configuration is applied from the Proxmox host at install time via `--set KEY=VALUE` flags. No manual SSH into the VM required afterwards.
+Agent configuration is applied from the Proxmox host with `--set KEY=VALUE` flags. No manual SSH into the VM is needed.
 
 `AGENT_STAGE_BASE` (all types) sets where the bundle is built. Without it the agent uses `/tmp`, or `/var/tmp` when `/tmp` is a tmpfs, because a bundle larger than the RAM disk fails with `zstd` exit code 70. Room is needed for the staged files plus the compressed bundle.
+
+`--set` edits the file that the agent reads: `config` next to `agent.sh` if it exists, else `/etc/pabs-agent/config`. The file gets mode 600. A first install writes a commented template next to the agent only when neither file exists. Values are stored literally.
+
+`--set-stdin` reads `KEY=VALUE` lines from stdin. Use it for secrets, so that they do not appear in the process list or the shell history:
+
+```bash
+./install-agent.sh root@192.168.1.10 --set-stdin < secrets.env
+```
 
 `--set` can be repeated:
 
@@ -118,7 +127,15 @@ All agent configuration is applied from the Proxmox host at install time via `--
     --set DOCKGE_STACKS_DIR=/opt/mystacks
 ```
 
-To update a setting after initial installation, re-run `install-agent.sh` with the new `--set` value. It overwrites the previous value and updates the agent files to the latest version.
+To change a setting later, run `install-agent.sh` again with the new `--set` value. It replaces that value, keeps the rest of the config, and updates the agent files.
+
+---
+
+## What the agent reports
+
+Items that were not captured reach the run summary and the alert as notices. A notice that starts with `FAILED:` means that a capture failed: a copy error, a volume list or volume inspect error, or a Minecraft run that got no archive. Such a run counts as an error, the backup is marked `INCOMPLETE`, and `backup.sh` exits with status 1. Other notices report deliberate or harmless gaps, for example an excluded volume or a missing `EXTRA_PATHS` entry.
+
+An agent run is limited by `VM_AGENT_TIMEOUT`. An interrupted agent restarts the containers it stopped for a quiesced copy. Agent files are readable by root only, and the agent removes its own leftover bundles after a day.
 
 ---
 
@@ -245,7 +262,7 @@ If this returns a version string (e.g. `2024.11.0`), access is working.
 
 `install-agent.sh` will install the agent to `/config/.pabs-agent/` and register the `VM_AGENTS` entry with the correct persistent path. No further action is needed after HAOS updates.
 
-> The `--port` flag passes `-p 22222` to the SSH and scp calls inside `install-agent.sh`. Without it, the connection attempt goes to port 22 which is not listening on HAOS.
+> The `--port` flag applies to the install and is stored as `VM_SSH_PORT_<label>` in `config.sh`, so that backup, status and update runs use it too.
 
 The add-on shell is Alpine-based. `rsync` is not installed by default — `install-agent.sh` detects this and falls back to `scp` automatically.
 
@@ -253,7 +270,7 @@ The add-on shell is Alpine-based. `rsync` is not installed by default — `insta
 
 **Variable reference:**
 
-Triggers a native HA snapshot via the `ha` CLI.
+The agent triggers a native HA snapshot with the `ha` CLI.
 
 | Variable | Default | Description |
 | :------- | :------ | :---------- |
@@ -263,9 +280,12 @@ Triggers a native HA snapshot via the `ha` CLI.
 | `HAOS_BACKUP_PASSWORD` | `""` | Encrypt the HA snapshot (leave empty for no encryption) |
 | `HAOS_WAIT_SECONDS` | `300` | Max seconds to wait for HA to finish creating the snapshot. Must be greater than 0. |
 | `HAOS_POLL_INTERVAL` | `10` | How often to poll for snapshot completion (seconds) |
-| `HAOS_KEEP_ON_HOST` | `1` | How many `pabs-*` backups to keep on the HA host; oldest pruned after pull |
+| `HAOS_KEEP_ON_HOST` | `1` | How many snapshots whose name starts with `HAOS_BACKUP_NAME` stay on the HA host. The agent removes older ones by their date. The snapshot of the current run always stays, also with `0` |
 | `HAOS_PARTIAL_ADDONS` | `""` | Comma-separated add-on slugs (partial backup only) |
 | `HAOS_PARTIAL_FOLDERS` | `""` | Comma-separated folders (partial backup only): `homeassistant,ssl,share,media,addons/local` |
+| `EXTRA_PATHS` | `""` | Extra paths outside the snapshot |
+
+The snapshot stays on Home Assistant: PABS copies it and does not move it. Next to it travels a metadata archive with `restore-notes.txt` and the `EXTRA_PATHS`: `.meta.tar.zst`, or `.meta.tar.gz` when the add-on shell has no `zstd`. Without `zstd` and without `EXTRA_PATHS` there is no metadata archive.
 
 > HA snapshots are commonly 200 MB – 2 GB. Every dated backup contains one snapshot, so USB usage grows with `KEEP_BACKUPS` — lower it in `config.sh` if USB space is limited.
 
@@ -305,14 +325,14 @@ Designed to work with [minecraft-server-setup](https://github.com/LetsGaming/min
 
 ```bash
 # Default minecraft-server-setup install — no --set flags needed
-./install-agent.sh minecraft@192.168.1.40
+./install-agent.sh root@192.168.1.40
 
 # Non-default username
-./install-agent.sh alice@192.168.1.40 \
+./install-agent.sh root@192.168.1.40 \
     --set MINECRAFT_BASE=/home/alice/minecraft-server/backups
 
 # Multiple instances with daily archives
-./install-agent.sh minecraft@192.168.1.40 \
+./install-agent.sh root@192.168.1.40 \
     --set MC_KEEP_WEEKLY=4 \
     --set MC_KEEP_DAILY=2 \
     --set MC_MIN_AGE_MINUTES=10
@@ -350,7 +370,7 @@ The agent detects common services that store data outside `/etc/` and logs a hin
     --set EXTRA_PATHS=/opt/vaultwarden/data
 
 # Nextcloud — config only, not media files
-./install-agent.sh www-data@192.168.1.33 \
+./install-agent.sh root@192.168.1.33 \
     --set EXTRA_PATHS=/var/www/nextcloud/config
 
 # Exclude sensitive paths from /etc/ backup
@@ -406,19 +426,20 @@ The known hosts file has `chmod 600` applied by `install-agent.sh` on creation.
 
 ## Updating agents
 
-Re-run `install-agent.sh` after a PABS upgrade to push the latest agent code to a VM:
+Update the host first, then the agents:
 
 ```bash
-./install-agent.sh root@<vm-ip>
+bash /opt/pabs/setup.sh --update       # updates the host, then offers to push the agents
+bash /opt/pabs/update-agents.sh        # push the agent files to all registered guests
 ```
 
-It rsyncs the latest agent files and re-applies any `--set` values you pass. The agent version is recorded in `agent-meta.txt` inside each bundle.
+Both keep the guest config. `update-agents.sh --dry-run` shows what would be copied. On a guest without `rsync` it uses `scp`. The agent version is recorded in `agent-meta.txt` inside each bundle.
 
 ---
 
 ## Bundle structure
 
-Each bundle is a `.tar.zst` archive:
+Docker, Minecraft and generic bundles are `.tar.zst` archives. A Home Assistant bundle is the native `.tar` snapshot plus the metadata archive.
 
 ```
 agent-meta.txt          PABS agent version, type, hostname, date

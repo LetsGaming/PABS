@@ -25,6 +25,8 @@ Power-loss safe. Atomic commit. One config file. Self-contained restore script i
 
 - Proxmox VE 7.x – 9.x
 - Root access
+- On the host: `blkid`, `findmnt`, `lsblk`, `mountpoint`, `rsync`, `tar`, `sha256sum`, `flock`. `zstd` and `rclone` for offsite sync, `gpg` for offsite encryption
+- On each guest with an agent: SSH access as root
 - A USB stick formatted as ext4 (the setup wizard can format it)
 - Internet access during initial setup only
 
@@ -63,7 +65,7 @@ cd /mnt/backup-usb/proxmox-backup/2026-05-25_03-00-00/
 ./proxmox-restore.sh
 ```
 
-Use `--dry-run` to preview without writing, or `--section ssh` to target a single section.
+Use `--dry-run` to preview without writing, or `--section ssh` to target a single section. The script stops if a checksum does not match. `--force` restores anyway.
 
 → [Full restore guide](docs/restore.md)
 
@@ -71,16 +73,17 @@ Use `--dry-run` to preview without writing, or `--section ssh` to target a singl
 
 ## How it works
 
-All data stages on the host SSD first, is SHA256-verified, then transferred to USB in a single atomic commit. A second verification runs on USB after transfer. A partial write never appears as a complete backup.
+All data stages on the host SSD first, is SHA256-verified, then goes to USB under a temporary name and is renamed. A second verification runs on USB after the transfer. An interrupted transfer never appears as a complete backup.
 
 | Guarantee | Detail |
 | :-------- | :----- |
 | Staged write | USB receives one sequential write — no partial-file corruption |
-| UUID targeting | Refuses to write to any drive other than `TARGET_UUID` |
-| Atomic commit | Written to `<date>.tmp/` then renamed — power loss leaves a `.tmp/`, not a corrupt backup |
-| Dual verification | SHA256 manifest checked on SSD before transfer, re-checked on USB after |
-| Auto space recovery | Purges oldest backup if USB is full; refuses if it is the last copy |
-| Offsite sync | AES-256 via GPG (symmetric passphrase or public-key); failure is non-fatal, USB backup is always intact |
+| UUID targeting | Refuses to write if the drive mounted at `USB_MOUNT` is not `TARGET_UUID` (when set) |
+| Atomic commit | Written to `<date>.tmp/` then renamed. A power loss leaves a `.tmp/`, which the next run removes |
+| Dual verification | SHA256 manifest checked on SSD before transfer, re-checked on USB after. A backup that fails on USB is set aside as `<date>.bad` |
+| Space recovery | If the staged backup does not fit, removes `.bad` backups, then the oldest backup. Never the last one or the newest complete one |
+| Rotation | Keeps `KEEP_BACKUPS` backups, plus the newest complete one if it is older than those |
+| Offsite sync | AES-256 via GPG (symmetric passphrase or public key). A failure leaves the USB backup intact. Never uploads in the clear when encryption is configured |
 
 ---
 
@@ -93,11 +96,11 @@ All data stages on the host SSD first, is SHA256-verified, then transferred to U
 | Type | What is collected |
 | :--- | :---------------- |
 | `docker` | All `docker-compose.yml` + `.env` files, **all named volumes** (opt-out via exclude list / size cap), daemon config |
-| `haos` | Full native HA snapshot via `ha` CLI — one-click restore in the HA UI |
+| `haos` | Full native HA snapshot via the `ha` CLI, restorable in the HA UI. The snapshot also stays on Home Assistant. `EXTRA_PATHS` travel next to it |
 | `minecraft` | Weekly (optionally daily) `.tar.zst` archives from minecraft-server-setup, plus `EXTRA_PATHS` |
 | `generic` | `/etc/` (full), cron jobs, `/usr/local/bin/`, `/root/scripts/`, package list |
 
-VM disk images are not backed up. Agent bundles contain full application state. Rebuild path: fresh OS → `install-agent.sh` → restore bundle.
+VM disk images are not backed up. Agent bundles contain application state. Rebuild path: fresh OS, `install-agent.sh`, restore the bundle.
 
 → [VM agents guide](docs/vm-agents.md) · [Offsite sync guide](docs/offsite.md)
 
@@ -148,11 +151,13 @@ pabs/
 ├── config.sh            Your configuration — the only file you edit
 ├── setup.sh             Interactive setup wizard
 ├── install-agent.sh     Deploys the VM agent to a guest over SSH (once per VM)
+├── update-agents.sh     Pushes the current agent files to all registered guests
+├── config.template.sh   Template for config.sh
 ├── pabs-status.sh       Health check — USB, backup integrity, agents, offsite
 ├── docs/                Documentation
 ├── tests/               pabs.bats
 └── src/
-    ├── lib/             core.sh · offsite.sh · preflight.sh · sections.sh · usb_health.sh · host_health.sh
+    ├── lib/             env.sh · core.sh · backups.sh · ssh.sh · validate.sh · preflight.sh · sections.sh · offsite.sh · usb_health.sh · host_health.sh
     ├── helpers/         manifest.sh · output.sh
     ├── setup/           ui.sh · config_editor.sh · steps/
     └── vm-agent/        agent.sh · types/ (docker · haos · minecraft · generic)

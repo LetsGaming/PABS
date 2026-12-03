@@ -25,7 +25,7 @@ PABS requires **ext4** on the USB drive. The setup wizard offers to format the d
 | FAT32      | ✗ No      | Same as exFAT, plus 4 GB file size limit |
 | NTFS       | ✗ No      | Requires `ntfs-3g`; no reliable symlink support in practice |
 
-**Why symlinks matter:** the staging tree contains symlinks captured from `/etc/pve` (pmxcfs FUSE artefacts) and `/root/.ssh/authorized_keys`. These must be stored faithfully on the USB so manifest verification and the restore script work correctly. exFAT and FAT32 cannot store symlinks at all — rsync exits with an error when it tries to create them.
+**Why symlinks matter:** the staging tree can contain symlinks, for example `/root/.ssh/authorized_keys` on Proxmox. They must be stored faithfully on the USB so that manifest verification and the restore script work. exFAT and FAT32 cannot store symlinks, so rsync fails on them.
 
 **Why Unix permissions matter:** the `MANIFEST.sha256` verification, SSH key restore (`chmod 700`/`600`), and crontab restore all depend on preserved ownership and mode bits. FAT-family filesystems have no concept of these.
 

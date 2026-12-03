@@ -39,6 +39,7 @@ The wizard sources modular step files and writes to `config.sh` exclusively thro
 Checks for required binaries: `rsync`, `zstd`, `tar`, `gzip`, `curl`, `python3`, `ssh`. Offers to install any missing via `apt`. Also checks optional packages:
 
 - `rclone` — needed only for offsite sync; `n` is the default answer
+- `gnupg`: needed only for offsite encryption; `n` is the default
 - `mailutils` — needed only for email failure alerts; `n` is the default
 
 ### Step 2 — USB backup target (`usb`)
@@ -46,7 +47,8 @@ Checks for required binaries: `rsync`, `zstd`, `tar`, `gzip`, `curl`, `python3`,
 Displays `lsblk` output to help identify the device, then configures:
 
 - **USB mount point** — defaults to `/mnt/backup-usb`, creates the directory if absent
-- **UUID** — auto-detected if the drive is already mounted; offers to mount a device if not. UUID targeting prevents PABS from writing to the wrong drive.
+- **UUID**: auto-detected if the drive is already mounted; offers to mount a device if not. PABS then refuses to write to any other drive.
+- **LUKS** (optional, when formatting): the keyfile and the mapper are named after the LUKS UUID, so a second stick does not overwrite the first one.
 - **fstab entry** — optionally adds an auto-mount entry to `/etc/fstab`
 - **`KEEP_BACKUPS`** — how many weekly backups to retain before rotating
 - **`LOCAL_STAGE_BASE`** — staging directory on local disk. Warns if the root partition is small and suggests ZFS or Proxmox directory storage alternatives
@@ -80,7 +82,7 @@ The wizard will prompt you to do this and pause before proceeding.
 | 4 | Generic | Extra paths to include |
 | 5 | Auto-detect | No extra questions |
 
-All answers are passed as `--set` flags to `install-agent.sh`. On success, the VM entry is appended to `VM_AGENTS` in `config.sh` automatically.
+All answers are passed to `install-agent.sh`, secrets over stdin. `install-agent.sh` adds the VM to `VM_AGENTS` itself.
 
 **3. Parallelism** — if more than one agent is configured, asks for `VM_AGENT_MAX_PARALLEL`.
 
@@ -94,10 +96,13 @@ Provider selection with free-tier sizes shown. Sets smart retention defaults per
 | OneDrive (5 GB free) | 1 | 2 | 4 |
 | Backblaze / custom | 1 | 4 | 0 (unlimited) |
 
+The retention and bandwidth questions offer the provider defaults, not your current values. Pressing Enter replaces custom values.
+
 Also handles:
 
 - **rclone remote verification** — checks if the remote is configured, offers to open `rclone config` inline if not. Includes instructions for headless OAuth setup.
-- **Connectivity test** — verifies the remote is reachable before saving.
+- **Connectivity test**: verifies that the remote is reachable.
+- **Saved last**: `RCLONE_REMOTE` is written only after the encryption step succeeded or you declined encryption.
 - **Bandwidth limit** — sets `RCLONE_EXTRA_OPTS` (default: `--bwlimit 5M`).
 - **Encryption** — asks for a passphrase and confirms it. Shows a warning to store the passphrase before proceeding. The passphrase is redacted from the `config.sh` copy written to USB.
 
@@ -157,7 +162,7 @@ sudo bash /opt/pabs/setup.sh --yes
 
 ## File structure
 
-`setup.sh` is a thin orchestrator (~120 lines). Each step is isolated in its own file.
+`setup.sh` is the orchestrator. Each step is isolated in its own file.
 
 ```
 setup.sh

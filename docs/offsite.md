@@ -2,7 +2,7 @@
 
 PABS implements the 3-2-1 backup rule: 3 copies, 2 different media (local SSD staging + USB stick), 1 offsite (cloud or remote server).
 
-The offsite sync runs automatically after each successful USB commit. It is non-fatal — if the remote is unreachable, the USB backup is always intact and you receive an alert.
+The offsite sync runs after the backup is verified on USB. A failure leaves the USB backup intact. You receive an alert and the run exits with an error.
 
 ---
 
@@ -68,7 +68,15 @@ RCLONE_KEEP_MAX=4           # prune oldest when count exceeds this
 RCLONE_MAX_STORAGE_GB=0     # hard storage cap in GB (0 = unlimited)
 ```
 
-After each successful upload, PABS lists all backup archives (`<DATE>.tar.zst[.gpg]`) on the remote. If count exceeds `RCLONE_KEEP_MAX`, the oldest backups are marked for deletion. If total usage exceeds `RCLONE_MAX_STORAGE_GB`, more are marked. `RCLONE_KEEP_MIN` is applied as a final safety gate — PABS never deletes the last N copies regardless of other limits.
+After each successful upload, PABS lists its archives (`<DATE>.tar.zst[.gpg]`) on the remote. If their count exceeds `RCLONE_KEEP_MAX`, the oldest are marked for deletion. If their total size exceeds `RCLONE_MAX_STORAGE_GB`, more are marked. Other files under the remote path are neither counted nor touched.
+
+These are never pruned, even when that leaves the remote above a limit:
+
+- the archive just uploaded,
+- the last archive of a complete backup (name stored in `BACKUP_ROOT/.offsite-last-complete`; while no complete upload is recorded, the newest earlier archive stands in),
+- the newest archives up to `RCLONE_KEEP_MIN`.
+
+When the cap cannot be met, PABS sends an alert. Pruning runs after the upload, so the remote needs room for what it holds plus the new archive.
 
 **Free-tier sizing:**
 
@@ -86,9 +94,15 @@ RCLONE_MAX_STORAGE_GB=4
 
 ---
 
+## Upload
+
+PABS streams the backup (`tar`, `zstd`, then `gpg`) into one file under `LOCAL_STAGE_BASE` or `OFFSITE_TMP_DIR`, uploads it with `rclone copyto` and `RCLONE_EXTRA_OPTS`, and deletes it. The free space there must be at least the size of the backup. Otherwise the upload is skipped with an error.
+
+---
+
 ## Encryption
 
-By default, the remote receives the archive in plaintext. Anyone with access to the remote, including the provider, can read it. This includes sensitive content in VM agent bundles: `.env` files, SSH keys, API tokens.
+Without a passphrase or a recipient key, the remote receives the archive in plaintext. Anyone with access to the remote, including the provider, can read it. This includes sensitive content: `.env` files, SSH keys, API tokens.
 
 PABS encrypts each archive with GPG (AES-256) before upload. The provider sees only an opaque `<DATE>.tar.zst.gpg` file. There are two methods.
 
@@ -127,7 +141,7 @@ rclone lsf gdrive:proxmox-backup
 
 Archive names must end in `.tar.zst.gpg`. Names ending in `.tar.zst` mean the upload was not encrypted.
 
-If `gpg` is missing, PABS logs a warning and uploads the archive unencrypted. If `gpg` fails, the upload is skipped.
+PABS never falls back to a plaintext upload. If `gpg` is missing, if `RCLONE_ENCRYPTION_METHOD` is set without a passphrase or recipient, or if `gpg` fails, nothing is uploaded and the run reports an error.
 
 ### Decrypting
 

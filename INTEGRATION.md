@@ -24,7 +24,7 @@ Run once per VM from the Proxmox host:
 ./install-agent.sh root@<vm-ip> --key /root/.ssh/id_ed25519_pabs_agent
 
 # Pass configuration at install time — no manual SSH into the VM afterwards
-./install-agent.sh alice@<mc-vm-ip> \
+./install-agent.sh root@<mc-vm-ip> \
     --set MINECRAFT_BASE=/home/alice/minecraft-server/backups
 
 ./install-agent.sh root@<docker-vm-ip> \
@@ -32,16 +32,16 @@ Run once per VM from the Proxmox host:
     --set PORTAINER_TOKEN=ptr_abc123
 ```
 
-`install-agent.sh` copies the agent files, runs first-time setup on the VM, applies any `--set` values to `/etc/pabs-agent/config`, registers the SSH host key, and prints the `VM_AGENTS` line to add to `config.sh`.
+`install-agent.sh` copies the agent files, runs the first-time setup, applies `--set` values to the config that the agent reads (`config` next to `agent.sh`, else `/etc/pabs-agent/config`), pins the SSH host key, and adds the `VM_AGENTS` entry to `config.sh`. Use `--set-stdin` for secrets.
 
-### 2. Add to `config.sh`
+### 2. Check `config.sh`
 
 ```bash
 VM_AGENTS=(
     "docker-vm    192.168.1.10   root     /opt/pabs-agent/agent.sh"
     "haos         192.168.1.20   root     /opt/pabs-agent/agent.sh"
     "pihole-lxc   192.168.1.30   root     /opt/pabs-agent/agent.sh"
-    "mc-server    192.168.1.40   alice    /opt/pabs-agent/agent.sh"
+    "mc-server    192.168.1.40   root     /opt/pabs-agent/agent.sh"
 )
 ```
 

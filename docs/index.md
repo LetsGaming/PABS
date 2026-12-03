@@ -77,6 +77,6 @@ Sections: [Data flow](architecture.md#data-flow) · [Backup run sequence](archit
 
 ### [Testing](testing.md)
 
-BATS test suite covering rotation logic, manifest generation, and log counter safety under `set -e`. Includes setup instructions, test isolation approach, and a guide for adding new tests.
+BATS test suite. Includes setup instructions, the covered areas, and a guide for adding tests.
 
 Sections: [Prerequisites](testing.md#prerequisites) · [Running the tests](testing.md#running-the-tests) · [What is tested](testing.md#what-is-tested) · [What is not tested](testing.md#what-is-not-tested) · [Adding a test](testing.md#adding-a-test)
