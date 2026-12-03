@@ -2484,3 +2484,35 @@ assert d["allowed_mentions"] == {"parse": []}' "$(grep '^{' "$CURL_ARGS")"
     grep -q s3cret "$CURL_STDIN"
     [ "$(_cfg_get DISCORD_WEBHOOK)" = "https://example.invalid/hook/s3cret" ]
 }
+
+# ---------------------------------------------------------------------------
+# Success mail and the encryption log line
+# ---------------------------------------------------------------------------
+
+_mail_sandbox() {
+    make_sandbox
+    sandbox_config 'NOTIFY_EMAIL="admin@example.invalid"'
+    mail() { cat >> "$SB/mail"; }
+    export -f mail
+}
+
+@test "backup.sh: a clean success goes to Discord only" {
+    _mail_sandbox
+
+    run_backup
+
+    [ "$status" -eq 0 ]
+    grep -q SUCCESS "$SB_ALERTS"
+    [ ! -e "$SB/mail" ]
+}
+
+@test "backup.sh: a success with notices is also mailed" {
+    _mail_sandbox
+    printf '\nsection_cron_jobs() { RUN_NOTICES+=("volume x NOT backed up"); }\n' >> "$SB/app/src/lib/sections.sh"
+
+    run_backup
+
+    [ "$status" -eq 0 ]
+    grep -q 'SUCCESS.*volume x NOT backed up' "$SB/mail"
+}
+

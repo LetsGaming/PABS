@@ -71,8 +71,9 @@ have_command() {
 # Notifications — dual-channel: Discord (primary) + mail (fallback)
 # ---------------------------------------------------------------------------
 
+# dispatch_alert MESSAGE [no-mail]
 dispatch_alert() {
-    local message="$1"
+    local message="$1" mail_mode="${2:-}"
     local full_msg
     full_msg="[$(hostname)] Proxmox Backup v${SCRIPT_VERSION}: $message"
 
@@ -109,8 +110,8 @@ print(json.dumps({"content": text, "allowed_mentions": {"parse": []}}))' \
         fi
     fi
 
-    # Fallback: local mail (failure alerts only — callers decide when to use this)
-    if [[ -n "${NOTIFY_EMAIL:-}" ]]; then
+    # Fallback: local mail, for what needs attention.
+    if [[ -n "${NOTIFY_EMAIL:-}" && "$mail_mode" != "no-mail" ]]; then
         if echo "$full_msg" \
             | mail -s "PABS Alert: $(hostname)" "$NOTIFY_EMAIL" 2>/dev/null; then
             : # delivered
