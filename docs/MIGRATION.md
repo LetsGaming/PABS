@@ -1,3 +1,71 @@
+# MIGRATION: v3.6 to v3.7
+
+v3.7 fixes the findings of a full code audit. Your `config.sh` and agent configs load unchanged.
+
+## Update order: host first, then agents
+
+```bash
+bash /opt/pabs/setup.sh --update     # 1. update the host, then optionally push the agents
+bash /opt/pabs/update-agents.sh      # 2. push the agents, if you did not in step 1
+```
+
+Do not run `install-agent.sh` or `update-agents.sh` from a v3.6 checkout: those versions can delete or overwrite the agent config on a guest. A v3.7 host works with v3.6 agents, but agent fixes apply only after the push. A v3.6 agent with `PORTAINER_TOKEN` set fails until you push the new agent.
+
+Before the update:
+
+- Make sure that `LOCAL_STAGE_BASE` is owned by root.
+- Make sure that `lsblk` is installed. It is now required.
+- Check which config file each agent reads: `config` next to `agent.sh` wins over `/etc/pabs-agent/config`.
+- If a secret in `config.sh` is in double quotes and holds `$` or a backtick, the value in use differs from the text. PABS now warns about this. Check which value you have stored, and test that it decrypts an existing archive, before you change the line.
+
+After the update, run `backup.sh --dry-run`, then one real backup.
+
+## Behavior changes
+
+**Backups on USB**
+
+- A drive whose UUID does not match `TARGET_UUID` is now rejected, also when the target drive is plugged in elsewhere.
+- Files are written with `umask 077`, and `BACKUP_ROOT` gets mode 700. Files of older backups keep their own mode but sit behind that directory.
+- The early space check only warns. The purge happens after staging, with the real size.
+- A run with errors marks its backup `INCOMPLETE`. Rotation never removes the newest complete backup, so up to `KEEP_BACKUPS + 1` backups can remain.
+- A backup that fails verification on USB is renamed to `<date>.bad`. It is not uploaded and nothing is rotated.
+- Only date-named directories count as backups.
+- The lock file stays after a run. Do not delete it. A rejected second run sends an alert.
+- `--dry-run` writes and sends nothing, connects to every agent host, and exits with status 1 if one does not answer.
+
+**Agents**
+
+- A failed capture is reported as `FAILED:` and counts as an error: the run exits with status 1.
+- The generic handler now works with default settings.
+- An agent run is limited on the guest by `VM_AGENT_TIMEOUT`. Pulls are limited by the new `VM_AGENT_PULL_TIMEOUT` (default 14400 seconds) and by the free staging space.
+- The agent must run as root.
+- Home Assistant snapshots now stay on Home Assistant. Older ones are removed by date, according to `HAOS_KEEP_ON_HOST`. With `0`, one snapshot stays until the next run. A metadata archive (`.meta.tar.zst` or `.meta.tar.gz`) travels next to the snapshot, and `EXTRA_PATHS` now work there.
+- `install-agent.sh` and `update-agents.sh` keep the guest config. A pinned SSH host key is no longer replaced.
+- `install-agent.sh --port` is stored as `VM_SSH_PORT_<label>` and used by all later runs. Re-run it once, or add the line by hand, for a guest that depends on a port.
+- `install-agent.sh --set-stdin` passes secrets without showing them in the process list.
+
+**Offsite**
+
+- Configured encryption that cannot happen no longer falls back to a plaintext upload. The upload is skipped and the run reports an error. This includes `RCLONE_ENCRYPTION_METHOD="symmetric"` without a passphrase.
+- The archive is streamed into one file after a free space check. Passphrases and the decrypt commands are unchanged.
+- The new upload and the last complete upload are never pruned, even when the remote then stays above `RCLONE_MAX_STORAGE_GB`. PABS alerts in that case.
+
+**Restore**
+
+- The restore script stops on a checksum failure. `--force` restores anyway. Backups made with older versions keep their old script.
+
+**Alerts and status**
+
+- A success without notices is no longer sent by email. Discord still gets every success.
+- A rejected webhook is now logged.
+- `pabs-status.sh` runs all checks even after the first problem.
+
+## Not tested on real hardware
+
+The LUKS setup, first-time SSH host key pinning and the full setup wizard flow are covered by stubbed tests only.
+
+---
+
 # MIGRATION — v3.5 → v3.6
 
 v3.6 implements the findings of the July 2026 code audit. No files moved; the changes are behavioral.
