@@ -221,7 +221,8 @@ _offsite_prune() {
 # _offsite_make_room REMOTE_ROOT NEW_BYTES
 # Pruning follows a successful upload, so a remote with no room left for the new
 # archive would refuse every later run. Frees room first and keeps the last
-# complete archive, or the newest one while none is recorded.
+# complete archive, or the newest one while none is recorded. With
+# RCLONE_REPLACE_WHEN_FULL=true that one goes too if nothing else makes room.
 # ---------------------------------------------------------------------------
 _offsite_make_room() {
     local remote_root="$1" new_bytes="$2"
@@ -259,6 +260,21 @@ _offsite_make_room() {
             log_warn "Offsite: failed to remove ${names[$i]}"
         fi
     done
+
+    # Only a complete backup may take the place of the kept archive, and only
+    # when the new archive fits under the cap on its own.
+    [[ "${RCLONE_REPLACE_WHEN_FULL:-false}" == "true" ]] || return 0
+    (( used + new_bytes > cap && new_bytes <= cap )) || return 0
+    backup_is_complete "$FINAL_DIR" || return 0
+
+    local alert="Offsite: no room for two archives. Removing $keeper before the upload of $DATE. There is no complete offsite copy until that upload succeeds."
+    log_warn "$alert"
+    dispatch_alert "$alert"
+    if rclone deletefile "${remote_root}/${keeper}" 2>>"$LOG"; then
+        rm -f "$BACKUP_ROOT/.offsite-last-complete"
+    else
+        log_warn "Offsite: failed to remove $keeper"
+    fi
 }
 
 # ---------------------------------------------------------------------------

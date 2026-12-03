@@ -70,6 +70,11 @@ validate_config() {
         *) log_err "BACKUP_ZFS must be 'true' or 'false' (got '${BACKUP_ZFS:-}')"; : $(( errors++ )) ;;
     esac
 
+    case "${RCLONE_REPLACE_WHEN_FULL:-false}" in
+        true|false) ;;
+        *) log_err "RCLONE_REPLACE_WHEN_FULL must be 'true' or 'false' (got '${RCLONE_REPLACE_WHEN_FULL:-}')"; : $(( errors++ )) ;;
+    esac
+
     # --- TARGET_UUID format (if set) ---
     if [[ -n "${TARGET_UUID:-}" ]]; then
         # ext-style UUID: 8-4-4-4-12 hex. Loose check — just catch obvious typos.

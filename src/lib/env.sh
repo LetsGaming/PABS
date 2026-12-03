@@ -27,7 +27,7 @@ readonly PABS_BASE_PATH
 # Single source of truth for the release version. Lives here because env.sh is
 # the one file every entry point sources, so backup.sh and the setup wizard
 # cannot drift apart or scrape it out of the wrong file.
-PABS_VERSION="3.7.0"
+PABS_VERSION="3.7.1"
 readonly PABS_VERSION
 
 normalize_path() {

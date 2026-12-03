@@ -222,6 +222,12 @@ RCLONE_KEEP_MIN=1
 RCLONE_KEEP_MAX=4
 RCLONE_MAX_STORAGE_GB=0
 
+# For a remote that cannot hold two archives. When "true", and the new archive
+# of a complete backup only fits under RCLONE_MAX_STORAGE_GB after the last
+# archive is removed, PABS removes it BEFORE the upload. There is then no
+# offsite copy while the upload runs, or after it fails. Needs a cap above 0.
+RCLONE_REPLACE_WHEN_FULL="false"
+
 # -----------------------------------------------------------------------------
 # OFFSITE ENCRYPTION
 # -----------------------------------------------------------------------------

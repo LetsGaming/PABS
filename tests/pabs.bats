@@ -1134,6 +1134,65 @@ _source_offsite() {
     [ "$(remote_days)" = "01 02 " ]
 }
 
+_replace_case() {
+    _source_offsite
+    DATE=2025-01-09_03-00-00
+    FINAL_DIR="$BACKUP_ROOT/$DATE"
+    mkdir -p "$FINAL_DIR"
+    VM_AGENTS=()
+    remote_archive 01 3
+    echo "2025-01-01_03-00-00.tar.zst" > "$BACKUP_ROOT/.offsite-last-complete"
+    RCLONE_MAX_STORAGE_GB=4
+    RCLONE_REPLACE_WHEN_FULL=true
+}
+
+@test "_offsite_make_room: replaces the last complete archive when enabled, and says so" {
+    _replace_case
+
+    run _offsite_make_room remote:pabs $(( 3 * 1073741824 ))
+
+    [ "$status" -eq 0 ]
+    [ -z "$(ls -A "$REMOTE")" ]
+    [ ! -e "$BACKUP_ROOT/.offsite-last-complete" ]
+    [[ "$output" == *"ALERT: "*"no complete offsite copy"* ]]
+}
+
+@test "_offsite_make_room: an incomplete backup never replaces the last complete archive" {
+    _replace_case
+    : > "$FINAL_DIR/INCOMPLETE"
+
+    _offsite_make_room remote:pabs $(( 3 * 1073741824 ))
+
+    [ "$(remote_days)" = "01 " ]
+}
+
+@test "_offsite_make_room: removes nothing for an archive that cannot fit under the cap" {
+    _replace_case
+
+    _offsite_make_room remote:pabs $(( 5 * 1073741824 ))
+
+    [ "$(remote_days)" = "01 " ]
+}
+
+@test "_offsite_make_room: keeps the last complete archive unless replacing is enabled" {
+    _replace_case
+    unset RCLONE_REPLACE_WHEN_FULL
+
+    _offsite_make_room remote:pabs $(( 3 * 1073741824 ))
+
+    [ "$(remote_days)" = "01 " ]
+}
+
+@test "validate_config: rejects a replace setting that is not true or false" {
+    make_sandbox
+    sandbox_config 'RCLONE_REPLACE_WHEN_FULL=yes'
+
+    run_backup
+
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"RCLONE_REPLACE_WHEN_FULL must be"* ]]
+}
+
 @test "offsite_sync: remembers the upload of a complete backup, not of an incomplete one" {
     _source_offsite
     RCLONE_REMOTE=remote:pabs

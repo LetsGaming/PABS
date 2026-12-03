@@ -351,6 +351,14 @@ RCLONE_MAX_STORAGE_GB=4     # fit within OneDrive's 5 GB free tier
 RCLONE_MAX_STORAGE_GB=14    # fit within Google Drive's 15 GB free tier
 ```
 
+### `RCLONE_REPLACE_WHEN_FULL`
+
+**Type:** `true` or `false` | **Default:** `false`
+
+For a remote that cannot hold two archives. Without it, every upload after the first fails there. With `true`, PABS removes the last archive before the upload when all of these are true: `RCLONE_MAX_STORAGE_GB` is above 0, the new backup is complete, the new archive fits under the cap on its own, and nothing else makes enough room. This overrides `RCLONE_KEEP_MIN`.
+
+**Risk:** there is no offsite copy while the upload runs, or after a failed upload. PABS sends an alert before it removes the archive. The USB backups are not affected.
+
 ### `RCLONE_ENCRYPTION_PASSWORD`
 
 **Type:** string | **Default:** `""` (disabled)

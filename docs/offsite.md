@@ -78,6 +78,8 @@ These are never pruned, even when that leaves the remote above a limit:
 
 When the cap cannot be met, PABS sends an alert. Pruning runs after the upload. If the new archive would take the remote above `RCLONE_MAX_STORAGE_GB`, PABS first removes older archives until it fits. It keeps the last complete archive (or the newest one while none is recorded) and never goes below `RCLONE_KEEP_MIN`. Without a cap, the remote needs room for what it holds plus the new archive.
 
+If the remote cannot hold two archives, set `RCLONE_REPLACE_WHEN_FULL="true"` and a cap. PABS then replaces the last archive: it removes it before the upload of a complete backup. There is no offsite copy while that upload runs, or after it fails. See [configuration](configuration.md#rclone_replace_when_full).
+
 **Free-tier sizing:**
 
 ```bash

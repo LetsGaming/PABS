@@ -1,3 +1,9 @@
+# MIGRATION: v3.7.0 to v3.7.1
+
+New optional key `RCLONE_REPLACE_WHEN_FULL` (default `false`) for a remote that cannot hold two archives. See [configuration](configuration.md#rclone_replace_when_full). Nothing changes while it is `false`. The agents did not change.
+
+---
+
 # MIGRATION: v3.6 to v3.7
 
 v3.7 fixes the findings of a full code audit. Your `config.sh` and agent configs load unchanged.
