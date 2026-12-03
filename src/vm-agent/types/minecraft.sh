@@ -111,13 +111,15 @@ _backup_instance() {
             fname=$(basename "$archive")
             size_mb=$(du -sm "$archive" 2>/dev/null | cut -f1)
 
-            if cp "$archive" "$dest/archives/$fname" 2>/dev/null; then
+            if cp "$archive" "$dest/archives/$fname"; then
                 log "    ✓ weekly: $fname (${size_mb}MB)"
                 (( instance_archives++ )) || true
                 (( _mc_total_archives++ )) || true
                 (( _mc_total_size_mb += size_mb )) || true
             else
+                rm -f "$dest/archives/$fname"
                 log_warn "    failed to stage: $fname"
+                notify_host "FAILED: minecraft archive $fname of $instance_name was not copied"
             fi
         done < <(_find_archives "$weekly_dir" "$MC_KEEP_WEEKLY")
     else
@@ -135,13 +137,15 @@ _backup_instance() {
                 fname=$(basename "$archive")
                 size_mb=$(du -sm "$archive" 2>/dev/null | cut -f1)
 
-                if cp "$archive" "$dest/archives/daily-$fname" 2>/dev/null; then
+                if cp "$archive" "$dest/archives/daily-$fname"; then
                     log "    ✓ daily: $fname (${size_mb}MB)"
                     (( instance_archives++ )) || true
                     (( _mc_total_archives++ )) || true
                     (( _mc_total_size_mb += size_mb )) || true
                 else
+                    rm -f "$dest/archives/daily-$fname"
                     log_warn "    failed to stage daily: $fname"
+                    notify_host "FAILED: minecraft daily archive $fname of $instance_name was not copied"
                 fi
             done < <(_find_archives "$daily_dir" "$MC_KEEP_DAILY")
         else
@@ -152,6 +156,7 @@ _backup_instance() {
     if [[ $instance_archives -eq 0 ]]; then
         log_warn "    no finalized archives found for $instance_name"
         log_warn "    (still compressing, or no backup has run yet)"
+        notify_host "minecraft: no finalized archive for instance $instance_name"
     fi
 
     _mc_instances+=("$instance_name ($instance_archives archives)")
@@ -244,12 +249,15 @@ run_backup() {
             _backup_instance "$instance"
         done
     fi
+    if [[ $_mc_total_archives -eq 0 ]] && (( MC_KEEP_WEEKLY > 0 || MC_KEEP_DAILY > 0 )); then
+        notify_host "FAILED: minecraft: no archive captured from $MINECRAFT_BASE"
+    fi
 
     # Extra paths — use for anything outside the archives (e.g. systemd service files)
     if [[ -n "$MC_EXTRA_PATHS" ]]; then
         log "  Staging extra paths..."
         for extra_path in $MC_EXTRA_PATHS; do
-            stage_path "$extra_path" "extra: $extra_path"
+            stage_extra_path "$extra_path"
         done
     fi
 

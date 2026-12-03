@@ -90,17 +90,44 @@ trap _cleanup EXIT
 # STAGING HELPERS  (used by all type handlers)
 # -----------------------------------------------------------------------------
 
+# Outcome of the last copy into the staging tree: ok, partial, failed or missing.
+STAGE_RESULT=""
+
+# Turns the exit status of a copy into STAGE_RESULT. rsync uses 24 for files
+# that vanished during the copy, which a live system does all the time.
+stage_result() {
+    local rc="$1" label="$2"
+    case "$rc" in
+        0)  STAGE_RESULT=ok
+            log "  ✓ $label" ;;
+        24) STAGE_RESULT=partial
+            log_warn "  files vanished during the copy: $label" ;;
+        *)  STAGE_RESULT=failed
+            log_err "copy failed (exit $rc): $label"
+            notify_host "FAILED: copy of $label (exit $rc)" ;;
+    esac
+}
+
 # Copy a path into the staging tree, preserving its absolute path via rsync --relative.
-# Non-fatal: logs a warning if the source doesn't exist.
+# Always returns 0: a failure reaches the host as a notice.
 stage_path() {
     local src="$1"
     local label="${2:-$src}"
+    local rc=0
     if [[ -e "$src" ]]; then
-        rsync -a --relative "$src" "$STAGE_DIR/" 2>/dev/null \
-            && log "  ✓ $label" \
-            || log_warn "  rsync partial: $label"
+        rsync -a --relative "$src" "$STAGE_DIR/" || rc=$?
+        stage_result "$rc" "$label"
     else
+        STAGE_RESULT=missing
         log_warn "  not found, skipped: $label"
+    fi
+}
+
+# Stage one EXTRA_PATHS entry. The user asked for it, so a missing one is said.
+stage_extra_path() {
+    stage_path "$1" "extra path: $1"
+    if [[ "$STAGE_RESULT" == "missing" ]]; then
+        notify_host "EXTRA_PATHS entry not found, NOT backed up: $1"
     fi
 }
 

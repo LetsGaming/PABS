@@ -246,3 +246,66 @@ agent_config() { printf '%s\n' "$1" >> "$PABS_AGENT_ETC_CONFIG"; }
 run_agent() {
     run bash -c 'bash "$AGENT/agent.sh" --bundle-output /tmp/pabs-bundle-vm-d 2>"$AGENT_LOG"'
 }
+
+# make_agent_link
+# Fake connection for section_vm_agents. The agent call prints $AGENT_OUT, every
+# other remote command runs here, with $REMOTE_TMP as the folder of the guest.
+# Remote commands are recorded in $CALLS. GUEST_NO_RSYNC hides rsync there.
+make_agent_link() {
+    export CALLS="$BATS_TEST_TMPDIR/calls"
+    export AGENT_OUT="$BATS_TEST_TMPDIR/agent.out"
+    export REMOTE_TMP="$BATS_TEST_TMPDIR/remote-tmp"
+    export HOST_STAGE="$BATS_TEST_TMPDIR/stage"
+    mkdir -p "$REMOTE_TMP" "$HOST_STAGE/tree"
+    : > "$AGENT_OUT"; : > "$CALLS"
+
+    ssh() {
+        local cmd="${*: -1}"
+        printf '%s\n' "$cmd" >> "$CALLS"
+        case "$cmd" in
+            *--bundle-output*) cat "$AGENT_OUT" ;;
+            exit) ;;
+            "command -v rsync"*) [[ -z "${GUEST_NO_RSYNC:-}" ]] ;;
+            *) bash -c "$cmd" ;;
+        esac
+    }
+    rsync() {
+        printf 'rsync %s\n' "$*" >> "$CALLS"
+        local src="${*: -2:1}"
+        src="${src#*:}"
+        cp -L "$src" "${*: -1}"
+    }
+    timeout() {
+        while [[ "$1" == -* ]]; do shift 2; done
+        printf 'timeout %s\n' "$1" >> "$CALLS"
+        shift
+        "$@"
+    }
+    export -f ssh rsync timeout
+}
+
+# remote_bundle NAME [CONTENT]: a file on the guest that the agent reports.
+remote_bundle() {
+    echo "${2:-data}" > "$REMOTE_TMP/$1"
+    echo "$REMOTE_TMP/$1" >> "$AGENT_OUT"
+}
+
+# Runs section_vm_agents for the one agent "vm1" and prints the error count.
+# $1 holds extra shell code to run first.
+run_agent_section() {
+    strict_run "
+        source '$PABS_DIR/src/lib/backups.sh'
+        source '$PABS_DIR/src/lib/ssh.sh'
+        source '$PABS_DIR/src/lib/sections.sh'
+        WARNINGS=0; ERRORS=0
+        log()      { echo \"\$*\"; }
+        log_warn() { echo \"WARN \$*\"; : \$(( WARNINGS++ )); }
+        log_err()  { echo \"ERR \$*\"; : \$(( ERRORS++ )); }
+        LOCAL_STAGE_BASE='$HOST_STAGE'; STAGE_DIR='$HOST_STAGE/tree'
+        DATE=d; LOG='$BATS_TEST_TMPDIR/log'; RUN_NOTICES=()
+        VM_AGENT_SSH_OPTS=(-o BatchMode=yes); VM_SSH_KEY=''
+        VM_AGENTS=('vm1 192.0.2.1 root /opt/pabs-agent/agent.sh')
+        ${1:-}
+        section_vm_agents
+        echo \"errors=\$ERRORS\""
+}

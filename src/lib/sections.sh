@@ -498,6 +498,13 @@ section_vm_agents() {
         agent_notice_count=$(wc -l < "$AGENT_NOTICES_FILE")
         mapfile -t -O "${#RUN_NOTICES[@]}" RUN_NOTICES < "$AGENT_NOTICES_FILE"
         log_warn "$agent_notice_count agent notice(s) collected — items NOT backed up or needing attention (repeated in the final summary)"
+
+        # Counted here, not in the workers: parallel ones run in subshells.
+        local failed_captures
+        failed_captures=$(grep -c '^\[[^]]*\] FAILED: ' "$AGENT_NOTICES_FILE") || true
+        if [[ $failed_captures -gt 0 ]]; then
+            log_err "$failed_captures capture(s) FAILED on the VM agents: this backup is incomplete"
+        fi
     fi
     rm -f "$AGENT_NOTICES_FILE"
 

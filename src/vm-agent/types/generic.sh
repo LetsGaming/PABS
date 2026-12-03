@@ -71,15 +71,14 @@ _backup_etc() {
         --exclude="/etc/fstab.d"
     )
 
-    if rsync "${rsync_args[@]}" /etc "$STAGE_DIR/" 2>/dev/null; then
-        local size_kb
-        size_kb=$(du -sk "$STAGE_DIR/etc" 2>/dev/null | cut -f1)
-        log "  ✓ /etc staged (${size_kb}KB)"
-        _noted_paths+=("/etc (${size_kb}KB)")
-    else
-        log_warn "  /etc rsync had warnings (non-fatal)"
-        _noted_paths+=("/etc (partial — check warnings)")
-    fi
+    local rc=0
+    rsync "${rsync_args[@]}" /etc "$STAGE_DIR/" || rc=$?
+    stage_result "$rc" "/etc"
+    case "$STAGE_RESULT" in
+        ok)      _noted_paths+=("/etc") ;;
+        partial) _noted_paths+=("/etc (some files vanished during the copy)") ;;
+        *)       _noted_paths+=("/etc (INCOMPLETE, the copy failed)") ;;
+    esac
 }
 
 _backup_cron() {
@@ -114,8 +113,10 @@ _backup_extra_paths() {
 
     log "  Staging extra paths..."
     for path in $EXTRA_PATHS; do
-        stage_path "$path" "extra: $path"
-        _noted_paths+=("$path (configured via EXTRA_PATHS)")
+        stage_extra_path "$path"
+        case "$STAGE_RESULT" in
+            ok|partial) _noted_paths+=("$path (configured via EXTRA_PATHS)") ;;
+        esac
     done
 }
 

@@ -1717,3 +1717,114 @@ _handler_child() {
     [ "$status" -eq 0 ]
     [ "$output" = "$BATS_TEST_TMPDIR/my world/backup one.tar.zst" ]
 }
+
+# ---------------------------------------------------------------------------
+# Failed captures
+# ---------------------------------------------------------------------------
+
+# A generic agent that captures nothing but EXTRA_PATHS.
+_extra_paths_agent() {
+    make_agent
+    agent_config 'PABS_TYPE=generic
+GENERIC_INCLUDE_ETC=false; GENERIC_INCLUDE_CRON=false
+GENERIC_INCLUDE_SCRIPTS=false; GENERIC_INCLUDE_PACKAGES=false'
+}
+
+@test "agent stage_path: a failed copy is reported to the host as FAILED" {
+    _extra_paths_agent
+    echo x > "$BATS_TEST_TMPDIR/data"
+    agent_config "EXTRA_PATHS='$BATS_TEST_TMPDIR/data'"
+    rsync() { return 23; }
+    export -f rsync
+
+    run_agent
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"PABS-NOTICE: FAILED: "*"$BATS_TEST_TMPDIR/data"* ]]
+}
+
+@test "agent stage_path: vanished files only warn, a missing extra path is a notice" {
+    _extra_paths_agent
+    echo x > "$BATS_TEST_TMPDIR/data"
+    agent_config "EXTRA_PATHS='$BATS_TEST_TMPDIR/data $BATS_TEST_TMPDIR/gone'"
+    rsync() { return 24; }
+    export -f rsync
+
+    run_agent
+
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"FAILED"* ]]
+    [[ "$output" == *"PABS-NOTICE: "*"$BATS_TEST_TMPDIR/gone"* ]]
+}
+
+# Prelude for a strict shell with the real agent helpers and one type handler.
+_agent_child() {
+    echo "
+        export PABS_AGENT_ETC_CONFIG='$BATS_TEST_TMPDIR/none'
+        source '$PABS_DIR/src/vm-agent/agent.sh'
+        trap - ERR EXIT
+        STAGE_DIR='$BATS_TEST_TMPDIR/agent-stage'; mkdir -p \"\$STAGE_DIR\"
+        source '$PABS_DIR/src/vm-agent/types/$1.sh'"
+}
+
+@test "docker: a failed volume copy is not recorded as backed up" {
+    mkdir -p "$BATS_TEST_TMPDIR/vol"
+    strict_run "$(_agent_child docker)
+        docker() {
+            case \"\$1 \$2\" in
+                'volume inspect') echo '$BATS_TEST_TMPDIR/vol' ;;
+                *) return 0 ;;
+            esac
+        }
+        rsync() { return 23; }
+        _backup_named_volume db_data
+        echo \"staged=\${#_staged_volumes[@]}\"
+        printf '%s\n' \"\${_HOST_NOTICES[@]}\""
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"staged=0"* ]]
+    [[ "$output" == *"FAILED: "*"db_data"* ]]
+}
+
+@test "docker _backup_volumes: a failing volume list is reported as FAILED" {
+    strict_run "$(_agent_child docker)
+        docker() { return 1; }
+        _backup_volumes
+        printf '%s\n' \"\${_HOST_NOTICES[@]-}\""
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"FAILED: docker: "* ]]
+}
+
+@test "minecraft: a failed archive copy is FAILED and leaves no truncated file" {
+    local weekly="$BATS_TEST_TMPDIR/mc/world/archives/weekly"
+    mkdir -p "$weekly"
+    echo world > "$weekly/a.tar.zst"
+    strict_run "$(_agent_child minecraft)
+        cp() { echo part > \"\${*: -1}\"; return 1; }
+        MINECRAFT_BASE='$BATS_TEST_TMPDIR/mc'; MC_MIN_AGE_MINUTES=0
+        run_backup
+        printf '%s\n' \"\${_HOST_NOTICES[@]-}\""
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"FAILED: "*"a.tar.zst"* ]]
+    [[ "$output" == *"FAILED: minecraft: no archive"* ]]
+    [ ! -e "$BATS_TEST_TMPDIR/agent-stage/minecraft/world/archives/a.tar.zst" ]
+}
+
+@test "section_vm_agents: a FAILED agent notice counts as an error, other notices do not" {
+    make_agent_link
+    remote_bundle pabs-bundle-vm1-d.tar.zst
+    echo 'PABS-NOTICE: docker: 1 volume(s) NOT backed up' >> "$AGENT_OUT"
+
+    run_agent_section
+    [[ "$output" == *"errors=0"* ]]
+
+    : > "$AGENT_OUT"
+    remote_bundle pabs-bundle-vm1-d.tar.zst
+    echo 'PABS-NOTICE: FAILED: copy of volume: db (exit 23)' >> "$AGENT_OUT"
+
+    run_agent_section
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"errors=1"* ]]
+}

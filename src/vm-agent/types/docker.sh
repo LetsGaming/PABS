@@ -132,7 +132,9 @@ _stage_compose_set() {
     dir="$(dirname "$compose_file")"
 
     stage_path "$compose_file" "compose: $compose_file"
-    _compose_files+=("$compose_file")
+    if [[ "${STAGE_RESULT:-ok}" != "failed" ]]; then
+        _compose_files+=("$compose_file")
+    fi
 
     # .env alongside compose
     if [[ -f "$dir/.env" ]]; then
@@ -401,6 +403,7 @@ _copy_volume() {
     fi
 
     stage_path "$mountpoint" "volume: $vol (${size_mb}MB)"
+    local result="${STAGE_RESULT:-ok}"
 
     # Restart everything we stopped — unconditionally, even if the copy
     # itself reported problems. A backup must never leave the stack down.
@@ -412,6 +415,12 @@ _copy_volume() {
             notify_host "docker: container restart FAILED after quiesced copy of volume '$vol' — check the VM (docker ps -a)"
         fi
     fi
+
+    if [[ "$result" == "failed" ]]; then
+        _notes+=("Volume '$vol' (${size_mb}MB): copy FAILED, its data in this bundle is incomplete")
+        return 0
+    fi
+    [[ "$result" != "partial" ]] || consistency+=", some files vanished during the copy"
 
     _staged_volumes+=("$vol (${size_mb}MB) — $consistency")
     _notes+=("Volume '$vol' (${size_mb}MB) backed up from $mountpoint — $consistency")
@@ -430,11 +439,13 @@ _backup_named_volume() {
     mountpoint=$(docker volume inspect "$vol" --format '{{.Mountpoint}}' 2>/dev/null) || {
         log_warn "  Volume '$vol' not found — cannot back up"
         _record_skip "$vol" "?" "volume not found (docker volume inspect failed)"
+        notify_host "FAILED: docker volume '$vol' not found, NOT backed up"
         return
     }
     [[ -d "$mountpoint" ]] || {
         log_warn "  Volume '$vol' mountpoint missing — cannot back up"
         _record_skip "$vol" "?" "mountpoint missing: $mountpoint"
+        notify_host "FAILED: docker volume '$vol' has no mountpoint, NOT backed up"
         return
     }
 
@@ -498,10 +509,17 @@ _backup_volumes() {
     # hex hashes) — they're ephemeral. || true: grep exits 1 when no named
     # volumes exist; under set -euo pipefail that would kill the agent, and
     # an empty result is a valid outcome.
-    local vol
+    local vol volume_list
+    if ! volume_list=$(docker volume ls --format '{{.Name}}'); then
+        log_warn "  docker volume ls failed"
+        _notes+=("WARNING: docker volume ls failed, volumes are missing from this bundle")
+        notify_host "FAILED: docker: volume list failed, named volumes NOT backed up"
+        volume_list=""
+    fi
     while IFS= read -r vol; do
+        [[ -n "$vol" ]] || continue
         _backup_named_volume "$vol" "auto"
-    done < <(docker volume ls --format '{{.Name}}' 2>/dev/null | grep -v '^[a-f0-9]\{64\}$' || true)
+    done < <(grep -v '^[a-f0-9]\{64\}$' <<< "$volume_list" || true)
 
     # Explicitly requested volumes that never appeared in the sweep: the
     # admin asked for these by name, so "it doesn't exist" must be loud too.
@@ -658,8 +676,11 @@ run_backup() {
     # --- Extra paths (always included if configured) ---
     if [[ -n "${EXTRA_PATHS:-}" ]]; then
         for extra in $EXTRA_PATHS; do
-            stage_path "$extra" "extra path: $extra"
-            _notes+=("Extra path included: $extra")
+            stage_extra_path "$extra"
+            case "${STAGE_RESULT:-ok}" in
+                ok|partial) _notes+=("Extra path included: $extra") ;;
+                *)          _notes+=("WARNING: extra path NOT included: $extra") ;;
+            esac
         done
     fi
 
