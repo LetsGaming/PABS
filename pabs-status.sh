@@ -197,7 +197,10 @@ elif ! command -v rclone &>/dev/null; then
 else
     # Encryption status
     enc_mode=$(offsite_encryption_mode)
-    if [[ "$enc_mode" != "none" ]]; then
+    enc_problem=$(offsite_encryption_problem)
+    if [[ -n "$enc_problem" ]]; then
+        _fail "Encryption: $enc_problem. Uploads are skipped"
+    elif [[ "$enc_mode" != "none" ]]; then
         _ok "Encryption: enabled ($enc_mode)"
     else
         _warn "Encryption: disabled — provider can read your data (set RCLONE_ENCRYPTION_PASSWORD)"

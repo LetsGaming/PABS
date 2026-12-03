@@ -30,6 +30,19 @@ offsite_encryption_mode() {
 }
 
 # ---------------------------------------------------------------------------
+# offsite_encryption_problem
+# Prints why the configured encryption cannot happen, or nothing. offsite_sync
+# then uploads nothing: it never falls back to sending the plain archive.
+# ---------------------------------------------------------------------------
+offsite_encryption_problem() {
+    if [[ "$(offsite_encryption_mode)" != "none" ]]; then
+        command -v gpg >/dev/null 2>&1 || echo "encryption is configured but gpg is not installed (apt install gnupg)"
+    elif [[ -n "${RCLONE_ENCRYPTION_METHOD:-}" ]]; then
+        echo "RCLONE_ENCRYPTION_METHOD=$RCLONE_ENCRYPTION_METHOD is set but there is no passphrase or recipient"
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # _offsite_list_backups REMOTE_ROOT
 # Lists PABS archive filenames on the remote, sorted oldest-first.
 # Matches <DATE>.tar.zst and <DATE>.tar.zst.gpg
@@ -230,6 +243,14 @@ offsite_sync() {
         encrypted="true"
     fi
 
+    local problem
+    problem=$(offsite_encryption_problem)
+    if [[ -n "$problem" ]]; then
+        log_err "Offsite: $problem. Upload skipped, nothing is sent unencrypted."
+        dispatch_alert "Offsite upload $DATE SKIPPED: $problem. Nothing was sent. The USB backup is intact."
+        return 0
+    fi
+
     log "Offsite sync starting"
     log "  Remote   : $RCLONE_REMOTE"
     log "  Encrypted: $encrypted${encrypted:+ ($enc_method)}"
@@ -267,50 +288,45 @@ offsite_sync() {
 
     # --- Optionally encrypt with GPG ----------------------------------------
     if [[ "$encrypted" == "true" ]]; then
-        if ! command -v gpg &>/dev/null; then
-            log_warn "Offsite: encryption requested but gpg not found — uploading unencrypted"
-            log_warn "  Install with: apt install gnupg"
+        local enc_tmp="${archive_tmp}.gpg"
+        local enc_ok="false"
+        if [[ "$enc_method" == "gpg-key" ]]; then
+            # Asymmetric: encrypt to a recipient public key. --trust-model
+            # always avoids interactive trust prompts in batch mode; the
+            # recipient key must already be in root's GPG keyring (import it
+            # once with: gpg --import recipient.pub).
+            log "  Encrypting archive to GPG key: $RCLONE_ENCRYPTION_RECIPIENT ..."
+            if gpg --batch --yes \
+                    --trust-model always \
+                    --recipient "$RCLONE_ENCRYPTION_RECIPIENT" \
+                    --cipher-algo AES256 \
+                    --encrypt \
+                    --output "$enc_tmp" \
+                    "$archive_tmp" 2>>"$LOG"; then
+                enc_ok="true"
+            fi
         else
-            local enc_tmp="${archive_tmp}.gpg"
-            local enc_ok="false"
-            if [[ "$enc_method" == "gpg-key" ]]; then
-                # Asymmetric: encrypt to a recipient public key. --trust-model
-                # always avoids interactive trust prompts in batch mode; the
-                # recipient key must already be in root's GPG keyring (import it
-                # once with: gpg --import recipient.pub).
-                log "  Encrypting archive to GPG key: $RCLONE_ENCRYPTION_RECIPIENT ..."
-                if gpg --batch --yes \
-                        --trust-model always \
-                        --recipient "$RCLONE_ENCRYPTION_RECIPIENT" \
-                        --cipher-algo AES256 \
-                        --encrypt \
-                        --output "$enc_tmp" \
-                        "$archive_tmp" 2>>"$LOG"; then
-                    enc_ok="true"
-                fi
-            else
-                # Symmetric: AES-256 with a passphrase.
-                log "  Encrypting archive (symmetric AES-256)..."
-                if echo "$RCLONE_ENCRYPTION_PASSWORD" | gpg --batch --yes \
-                        --passphrase-fd 0 \
-                        --symmetric \
-                        --cipher-algo AES256 \
-                        --output "$enc_tmp" \
-                        "$archive_tmp" 2>>"$LOG"; then
-                    enc_ok="true"
-                fi
+            # Symmetric: AES-256 with a passphrase.
+            log "  Encrypting archive (symmetric AES-256)..."
+            if echo "$RCLONE_ENCRYPTION_PASSWORD" | gpg --batch --yes \
+                    --passphrase-fd 0 \
+                    --symmetric \
+                    --cipher-algo AES256 \
+                    --output "$enc_tmp" \
+                    "$archive_tmp" 2>>"$LOG"; then
+                enc_ok="true"
             fi
+        fi
 
-            if [[ "$enc_ok" == "true" ]]; then
-                rm -f "$archive_tmp"
-                upload_file="$enc_tmp"
-                upload_name="${archive_name}.gpg"
-                log "  Encryption complete"
-            else
-                log_err "Offsite: gpg encryption failed — skipping upload"
-                rm -f "$archive_tmp" "$enc_tmp"
-                return 0
-            fi
+        if [[ "$enc_ok" == "true" ]]; then
+            rm -f "$archive_tmp"
+            upload_file="$enc_tmp"
+            upload_name="${archive_name}.gpg"
+            log "  Encryption complete"
+        else
+            log_err "Offsite: gpg encryption failed — skipping upload"
+            rm -f "$archive_tmp" "$enc_tmp"
+            return 0
         fi
     fi
 

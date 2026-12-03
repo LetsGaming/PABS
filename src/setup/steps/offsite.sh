@@ -76,6 +76,7 @@ _offsite_configure_retention() {
 
 # ---------------------------------------------------------------------------
 # Encryption setup
+# Returns 0 when encryption is in place or was declined on purpose, else 1.
 # ---------------------------------------------------------------------------
 
 _offsite_configure_encryption() {
@@ -86,30 +87,37 @@ _offsite_configure_encryption() {
     _info "To restore: gpg -d <DATE>.tar.zst.gpg | tar --use-compress-program=zstd -xf -"
     echo ""
 
+    if [[ "$(_cfg_get "RCLONE_ENCRYPTION_METHOD")" == "gpg-key" ]]; then
+        _ok "Public-key encryption is configured (RCLONE_ENCRYPTION_METHOD=gpg-key)"
+        return 0
+    fi
+
     local current_pw
     current_pw=$(_cfg_get "RCLONE_ENCRYPTION_PASSWORD")
     if [[ -n "$current_pw" ]]; then
         _ok "Encryption already configured"
-        _ask_yn "Change the encryption password?" "n" || return
+        _ask_yn "Change the encryption password?" "n" || return 0
     fi
 
     if ! _ask_yn "Enable encryption? (strongly recommended)" "y"; then
-        if _cfg_set "RCLONE_ENCRYPTION_PASSWORD" ""; then
+        # A method left behind would count as "encryption wanted" and block uploads.
+        if _cfg_set "RCLONE_ENCRYPTION_PASSWORD" "" \
+            && { [[ -z "$(_cfg_get "RCLONE_ENCRYPTION_METHOD")" ]] || _cfg_set "RCLONE_ENCRYPTION_METHOD" ""; }; then
             _warn "Encryption disabled: your cloud provider can read your backup data"
-        else
-            _err "RCLONE_ENCRYPTION_PASSWORD was NOT changed. Edit it in $CONFIG by hand."
+            return 0
         fi
-        return
+        _err "Encryption was NOT disabled. Edit the RCLONE_ENCRYPTION_ values in $CONFIG by hand."
+        return 1
     fi
 
     # Ensure gpg is available
     if ! command -v gpg &>/dev/null; then
         _warn "gpg is not installed — required for encryption."
         if _ask_yn "Install gnupg now?"; then
-            apt-get install -y gnupg && _ok "gnupg installed"
+            apt-get install -y gnupg && _ok "gnupg installed" || return 1
         else
             _warn "Encryption not configured — install gnupg and re-run: bash setup.sh --step offsite"
-            return
+            return 1
         fi
     fi
 
@@ -117,14 +125,14 @@ _offsite_configure_encryption() {
     pw=$(_ask_secret "Encryption passphrase")
     if [[ -z "$pw" ]]; then
         _warn "Empty passphrase — encryption not configured"
-        return
+        return 1
     fi
 
     pw2=$(_ask_secret "Confirm passphrase")
     if [[ "$pw" != "$pw2" ]]; then
         _err "Passphrases do not match — encryption NOT saved"
         _info "Re-run: bash setup.sh --step offsite"
-        return
+        return 1
     fi
 
     if ! _cfg_set "RCLONE_ENCRYPTION_PASSWORD" "$pw"; then
@@ -219,12 +227,6 @@ _step_offsite() {
         fi
     fi
 
-    if _cfg_set "RCLONE_REMOTE" "$remote_full"; then
-        _ok "RCLONE_REMOTE set to $remote_full"
-    else
-        _err "RCLONE_REMOTE was NOT saved. Edit it in $CONFIG by hand."
-    fi
-
     # --- Bandwidth ---
     _step "Bandwidth limiting"
     _info "Capping upload speed prevents PABS from saturating your internet connection."
@@ -254,7 +256,19 @@ _step_offsite() {
     _offsite_configure_retention "$provider_num"
 
     # --- Encryption ---
-    _offsite_configure_encryption
+    # The remote is saved last: stopping before this point must not leave uploads
+    # switched on without the encryption.
+    if ! _offsite_configure_encryption; then
+        _warn "RCLONE_REMOTE was not changed (current: ${current_remote:-offsite disabled})."
+        _info "Re-run: bash setup.sh --step offsite"
+        return
+    fi
+    if _cfg_set "RCLONE_REMOTE" "$remote_full"; then
+        _ok "RCLONE_REMOTE set to $remote_full"
+    else
+        _err "RCLONE_REMOTE was NOT saved. Edit it in $CONFIG by hand."
+        return
+    fi
 
     echo ""
     _ok "Offsite configuration complete"

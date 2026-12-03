@@ -2266,3 +2266,76 @@ section_cron_jobs() { umask > "$SB/umask"; }
     [ "$status" -eq 0 ]
     [ "$(cat "$BATS_TEST_TMPDIR/umask")" = "0022" ]
 }
+
+# ---------------------------------------------------------------------------
+# Offsite encryption that cannot happen
+# ---------------------------------------------------------------------------
+
+# One committed backup, ready for offsite_sync.
+_offsite_run() {
+    _source_offsite
+    RCLONE_REMOTE=remote:pabs
+    RCLONE_EXTRA_OPTS=""
+    LOCAL_STAGE_BASE="$BATS_TEST_TMPDIR/stage"
+    DATE=2025-01-01_03-00-00
+    FINAL_DIR="$BACKUP_ROOT/$DATE"
+    mkdir -p "$FINAL_DIR"
+    echo payload > "$FINAL_DIR/data"
+}
+
+@test "offsite_sync: method symmetric without a passphrase uploads nothing" {
+    _offsite_run
+    RCLONE_ENCRYPTION_METHOD=symmetric
+    RCLONE_ENCRYPTION_PASSWORD=""
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ -z "$(ls -A "$REMOTE")" ]
+    grep -q 'ERR: .*nothing is sent unencrypted' "$BATS_TEST_TMPDIR/out"
+    grep -q 'ALERT: .*SKIPPED' "$BATS_TEST_TMPDIR/out"
+}
+
+@test "offsite_sync: a passphrase without gpg uploads nothing" {
+    _offsite_run
+    RCLONE_ENCRYPTION_PASSWORD=secret
+    command() { [[ "$1 $2" != "-v gpg" ]] || return 1; builtin command "$@"; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ -z "$(ls -A "$REMOTE")" ]
+    grep -q 'ERR: .*gpg is not installed' "$BATS_TEST_TMPDIR/out"
+}
+
+# Runs the offsite step up to the encryption questions. $1 and $2 are the two
+# passphrase entries.
+_wizard_offsite() {
+    CONFIG="$BATS_TEST_TMPDIR/config.sh"
+    cp "$PABS_DIR/config.template.sh" "$CONFIG"
+    source "$PABS_DIR/src/setup/ui.sh"
+    source "$PABS_DIR/src/setup/config_editor.sh"
+    source "$PABS_DIR/src/setup/steps/offsite.sh"
+    JUMP_STEP=""
+    AUTO_YES=true
+    rclone() { [[ "$1" != listremotes ]] || echo gdrive:; }
+    gpg() { :; }
+    printf '%s\n' "$1" "$2" > "$BATS_TEST_TMPDIR/entries"
+    _ask_secret() {
+        head -n 1 "$BATS_TEST_TMPDIR/entries"
+        sed -i 1d "$BATS_TEST_TMPDIR/entries"
+    }
+    run _step_offsite
+}
+
+@test "wizard: a passphrase mismatch leaves offsite disabled" {
+    _wizard_offsite one two
+
+    [[ "$output" == *"do not match"* ]]
+    [ -z "$(_cfg_get RCLONE_REMOTE)" ]
+}
+
+@test "wizard: saves the remote after the encryption passphrase" {
+    _wizard_offsite same same
+
+    [ "$(_cfg_get RCLONE_REMOTE)" = "gdrive:proxmox-backup" ]
+    [ "$(_cfg_get RCLONE_ENCRYPTION_PASSWORD)" = "same" ]
+}
