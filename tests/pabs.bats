@@ -1522,3 +1522,47 @@ _wizard_add_vm() {
     ! grep -q ptr_verysecret "$WIZ_ARGS"
     grep -qx 'PORTAINER_TOKEN=ptr_verysecret' "$WIZ_STDIN"
 }
+
+# ---------------------------------------------------------------------------
+# Wizard steps
+# ---------------------------------------------------------------------------
+
+_source_wizard_step() {
+    CONFIG="$BATS_TEST_TMPDIR/config.sh"
+    cp "$PABS_DIR/config.template.sh" "$CONFIG"
+    source "$PABS_DIR/src/setup/ui.sh"
+    source "$PABS_DIR/src/setup/config_editor.sh"
+    source "$PABS_DIR/src/setup/steps/$1.sh"
+    JUMP_STEP=""
+    AUTO_YES=true
+}
+
+@test "wizard: counts zero agents without a shell error" {
+    _source_wizard_step agents
+
+    run _step_agents
+
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"syntax error"* ]]
+    [[ "$output" != *"already configured"* ]]
+}
+
+@test "wizard: the summary counts the configured agents, not the template examples" {
+    _source_wizard_step run
+    _cfg_append_vm_agent "a  192.0.2.1  root  /a.sh"
+
+    run _print_config_summary
+
+    [[ "$output" == *"VM_AGENTS"*" 1 configured"* ]]
+}
+
+@test "update: reports no agents to push without a shell error" {
+    _source_wizard_step update
+    SCRIPT_DIR="$PABS_DIR"
+
+    run _update_push_agents
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"nothing to push"* ]]
+    [[ "$output" != *"syntax error"* ]]
+}

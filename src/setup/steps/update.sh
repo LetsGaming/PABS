@@ -164,9 +164,8 @@ _update_push_agents() {
         return
     fi
 
-    # Count configured agents (same grep as _step_agents uses)
     local agent_count
-    agent_count=$(grep -cE '^[[:space:]]+"[a-zA-Z0-9].*\.sh"' "$CONFIG" 2>/dev/null || echo 0)
+    agent_count=$(_cfg_vm_agents | wc -l)
 
     if [[ "$agent_count" -eq 0 ]]; then
         _info "No agents configured in VM_AGENTS — nothing to push"

@@ -243,13 +243,12 @@ _step_agents() {
     echo ""
     _info "Supported types: Docker · Home Assistant OS · Minecraft · Generic (any Linux VM)"
 
-    # Count only real (non-comment) agent entries
-    local agent_count
-    agent_count=$(grep -cE '^\s+"[a-zA-Z0-9].*\.sh"' "$CONFIG" 2>/dev/null || echo 0)
-    if [[ "$agent_count" -gt 0 ]]; then
+    local -a agents=()
+    mapfile -t agents < <(_cfg_vm_agents)
+    if [[ ${#agents[@]} -gt 0 ]]; then
         echo ""
-        _ok "$agent_count agent(s) already configured:"
-        grep -E '^\s+"[a-zA-Z0-9]' "$CONFIG" 2>/dev/null | grep '\.sh"' | sed 's/^/    /'
+        _ok "${#agents[@]} agent(s) already configured:"
+        printf '    %s\n' "${agents[@]}"
         echo ""
     fi
 
@@ -270,7 +269,7 @@ _step_agents() {
 
     # Parallelism — only offer if there are multiple agents
     local final_count
-    final_count=$(grep -cE '^\s+"[a-zA-Z0-9].*\.sh"' "$CONFIG" 2>/dev/null || echo 0)
+    final_count=$(_cfg_vm_agents | wc -l)
     if [[ "$final_count" -gt 1 ]]; then
         _step "Parallel agent backups"
         local current_parallel parallel
