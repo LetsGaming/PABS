@@ -14,7 +14,7 @@ check_root() {
 # USB transfer, and the integrity manifest. Proxmox-specific tools (qm, pct,
 # zpool) are checked per-section instead, so one absent tool degrades one
 # section loudly rather than aborting an otherwise usable backup.
-PABS_REQUIRED_COMMANDS=(blkid findmnt mountpoint rsync tar sha256sum flock)
+PABS_REQUIRED_COMMANDS=(blkid findmnt lsblk mountpoint rsync tar sha256sum flock)
 
 check_dependencies() {
     local -a missing=()
@@ -37,11 +37,13 @@ check_usb_mounted() {
         local dev_path
         dev_path=$(blkid -U "$TARGET_UUID" 2>/dev/null || true)
         [[ -n "$dev_path" ]] \
-            || die "UUID $TARGET_UUID not found. Wrong drive inserted or drive not connected."
+            || die "UUID $TARGET_UUID not found. Wrong drive inserted or drive not connected. For a new stick, set TARGET_UUID in config.sh (see: blkid)."
     fi
 
     mountpoint -q "$USB_MOUNT" \
         || die "Nothing mounted at $USB_MOUNT. Mount the USB first: mount /dev/sdX1 $USB_MOUNT"
+
+    _check_mounted_uuid
 
     # Write-test catches hardware read-only switches before we attempt a full backup
     if [[ "${DRY_RUN:-false}" != "true" ]]; then
@@ -72,6 +74,21 @@ check_usb_mounted() {
                 ;;
         esac
     fi
+}
+
+# The target being connected does not mean it is what is mounted. lsblk -s also
+# lists what the mounted device sits on, so the UUID of a LUKS container counts
+# as well as that of the filesystem inside it.
+_check_mounted_uuid() {
+    [[ -n "$TARGET_UUID" ]] || return 0
+
+    local source uuids
+    source=$(findmnt -n -o SOURCE "$USB_MOUNT" 2>/dev/null | tail -n 1 || true)
+    source="${source%%\[*}"
+    uuids=$(lsblk -nso UUID "$source" 2>/dev/null | tr -d ' ' || true)
+
+    grep -qixF -- "$TARGET_UUID" <<< "$uuids" \
+        || die "The drive at $USB_MOUNT (${source:-unknown device}) is not the TARGET_UUID drive $TARGET_UUID. If you replaced the stick, set TARGET_UUID in config.sh to the output of: blkid -s UUID -o value ${source:-/dev/sdX1}"
 }
 
 # Shared helper: estimate the total KB we expect to back up this run.

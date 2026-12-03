@@ -43,7 +43,7 @@ backup.sh
 ├── source helpers/output.sh
 │
 ├── check_root                 must run as root
-├── check_dependencies         blkid, findmnt, mountpoint, rsync, tar, sha256sum, flock
+├── check_dependencies         blkid, findmnt, lsblk, mountpoint, rsync, tar, sha256sum, flock
 ├── check_usb_mounted          USB at USB_MOUNT, UUID matches TARGET_UUID,
 │                              write-test confirms not read-only
 ├── validate_config            every config value checked once, up front

@@ -541,7 +541,8 @@ _fake_system_dirs() {
         "aaaabbbb-cccc-dddd-eeee-ffff00001111" > "$FAKE_SBIN/blkid"
     printf '#!/bin/bash\necho /dev/sde1\n' > "$FAKE_BIN/findmnt"
     printf '#!/bin/bash\nexit 0\n'         > "$FAKE_BIN/mountpoint"
-    chmod +x "$FAKE_SBIN/blkid" "$FAKE_BIN/findmnt" "$FAKE_BIN/mountpoint"
+    printf '#!/bin/bash\necho aaaabbbb-cccc-dddd-eeee-ffff00001111\n' > "$FAKE_BIN/lsblk"
+    chmod +x "$FAKE_SBIN/blkid" "$FAKE_BIN/findmnt" "$FAKE_BIN/mountpoint" "$FAKE_BIN/lsblk"
 }
 
 _source_preflight() {
@@ -1161,4 +1162,34 @@ _source_offsite() {
     grep -qF "dd if=$FINAL_DIR/one iflag=nocache count=0" "$calls"
     grep -qF "dd if=$FINAL_DIR/sub/two words iflag=nocache count=0" "$calls"
     [ "$(grep -c '^dd ' "$calls")" -eq 3 ]
+}
+
+# ---------------------------------------------------------------------------
+# Which drive is mounted
+# ---------------------------------------------------------------------------
+
+@test "check_usb_mounted: rejects a different drive at the mount point" {
+    _fake_system_dirs
+    _source_preflight
+    PATH="$FAKE_SBIN:$FAKE_BIN:$PATH"
+    # The target is connected (blkid finds it) but another partition is mounted.
+    printf '#!/bin/bash\necho 11111111-2222-3333-4444-555555555555\n' > "$FAKE_BIN/lsblk"
+
+    run check_usb_mounted
+
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"is not the TARGET_UUID drive"* ]]
+    [[ "$output" == *"blkid -s UUID -o value /dev/sde1"* ]]
+}
+
+@test "check_usb_mounted: accepts the UUID of the LUKS container under the mounted filesystem" {
+    _fake_system_dirs
+    _source_preflight
+    PATH="$FAKE_SBIN:$FAKE_BIN:$PATH"
+    printf '#!/bin/bash\n[[ "$*" == "-nso UUID /dev/sde1" ]] || exit 1\nprintf "%%s\n" 99999999-0000-0000-0000-000000000000 AAAABBBB-CCCC-DDDD-EEEE-FFFF00001111 ""\n' \
+        > "$FAKE_BIN/lsblk"
+
+    run check_usb_mounted
+
+    [ "$status" -eq 0 ]
 }
