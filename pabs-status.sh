@@ -12,6 +12,8 @@
 #
 # Usage:
 #   ./pabs-status.sh
+#   ./pabs-status.sh --alert-if-stale   : only checks that a recent complete
+#                                         backup exists, and alerts if not
 #
 # Exit codes: 0 = OK, 1 = error, 2 = warning
 # =============================================================================
@@ -26,12 +28,17 @@ source "$PABS_DIR/src/lib/env.sh"
 normalize_path
 
 JSON_MODE=false
+STALE_MODE=false
 for arg in "$@"; do
     case "$arg" in
         --json) JSON_MODE=true ;;
+        --alert-if-stale) STALE_MODE=true ;;
         --help|-h)
-            echo "Usage: $0 [--json]"
+            echo "Usage: $0 [--json | --alert-if-stale]"
             echo "  Checks PABS health without running a backup."
+            echo "  --alert-if-stale  Check only that a complete backup newer than"
+            echo "          BACKUP_MAX_AGE_DAYS exists (USB, and offsite if configured)."
+            echo "          Sends an alert and exits 1 if not. Meant for a daily cron job."
             echo "  --json  Emit machine-readable output (one JSON object per check,"
             echo "          plus a final summary object). Suitable for monitoring."
             echo "  Exit: 0=OK  1=error  2=warning"
@@ -46,6 +53,24 @@ source "$PABS_DIR/src/lib/ssh.sh"
 source "$PABS_DIR/src/lib/offsite.sh"
 source "$PABS_DIR/src/lib/usb_health.sh"
 source "$PABS_DIR/src/lib/host_health.sh"
+
+if [[ "$STALE_MODE" == "true" ]]; then
+    # A running backup is about to change the answer.
+    ! lock_is_held "$LOCK_FILE" || exit 0
+    mapfile -t stale_problems < <(stale_backup_problems "${BACKUP_MAX_AGE_DAYS:-8}")
+    if [[ ${#stale_problems[@]} -eq 0 ]]; then
+        echo "A recent complete backup exists."
+        exit 0
+    fi
+    printf '%s\n' "${stale_problems[@]}"
+    SCRIPT_VERSION="$PABS_VERSION"
+    WARNINGS=0; ERRORS=0
+    source "$PABS_DIR/src/lib/core.sh"
+    trap - ERR EXIT INT TERM
+    stale_text=$(printf '%s. ' "${stale_problems[@]}")
+    dispatch_alert "NO RECENT BACKUP: ${stale_text% }"
+    exit 1
+fi
 
 PASS="✓"; FAIL="✗"; WARN="⚠"
 OVERALL=0  # 0=OK, 1=error, 2=warning

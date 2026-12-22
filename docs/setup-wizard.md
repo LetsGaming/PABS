@@ -118,6 +118,8 @@ Four presets plus a custom expression option. Writes to root's crontab, removing
 | 4 | `0 3 1 * *` | Monthly, 1st of month at 03:00 |
 | 5 | custom | Enter any cron expression |
 
+The step also adds a daily check at 09:30, `pabs-status.sh --alert-if-stale`, and sets `BACKUP_MAX_AGE_DAYS` to match the schedule: 8 for weekly, 2 for daily, 32 for monthly. With a custom expression it asks for the number. If you keep an existing schedule, the step still offers the daily check.
+
 ### Step 7 — First backup run (`run`)
 
 Shows a configuration summary table, runs `pabs-status.sh` as a pre-flight check, then offers:

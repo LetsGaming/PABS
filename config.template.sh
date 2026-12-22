@@ -24,6 +24,11 @@ TARGET_UUID=""
 # The newest complete backup is never rotated, so one more can remain.
 KEEP_BACKUPS=4
 
+# The daily check (pabs-status.sh --alert-if-stale) sends an alert when the
+# newest complete backup is older than this many days. Set it to the days
+# between two scheduled runs plus one. The setup wizard does that.
+BACKUP_MAX_AGE_DAYS=8
+
 # -----------------------------------------------------------------------------
 # LOCAL STAGING
 # -----------------------------------------------------------------------------

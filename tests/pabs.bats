@@ -2774,3 +2774,178 @@ _ha_entry() { printf '{"slug":"%s","name":"%s","date":"%s","type":"full"}' "$@";
     [ "$status" -eq 0 ]
     [[ "$output" == *"Integrity OK"* ]]
 }
+
+# ---------------------------------------------------------------------------
+# Missed-run alert
+# ---------------------------------------------------------------------------
+
+_source_stale() {
+    USB_MOUNT="$BATS_TEST_TMPDIR/usb"
+    BACKUP_ROOT="$USB_MOUNT/proxmox-backup"
+    VM_AGENTS=()
+    RCLONE_REMOTE=""
+    mkdir -p "$BACKUP_ROOT"
+    mountpoint() { return 0; }
+    source "$PABS_DIR/src/lib/backups.sh"
+}
+
+_days_ago() { date -d "$1 days ago" +%Y-%m-%d_%H-%M-%S; }
+
+@test "stale_backup_problems: a recent complete backup is no problem" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(_days_ago 2)"
+
+    run stale_backup_problems 8
+
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "stale_backup_problems: reports a newest complete backup past the limit" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(_days_ago 10)"
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"10 days old"*"limit is 8"* ]]
+}
+
+@test "stale_backup_problems: a recent incomplete backup does not count" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(_days_ago 10)" "$BACKUP_ROOT/$(_days_ago 1)"
+    touch "$BACKUP_ROOT/$(_days_ago 1)/INCOMPLETE"
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"10 days old"* ]]
+}
+
+@test "stale_backup_problems: reports that no complete backup exists" {
+    _source_stale
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"No complete backup"* ]]
+}
+
+@test "stale_backup_problems: reports a backup drive that is not mounted" {
+    _source_stale
+    mountpoint() { return 1; }
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"not mounted"* ]]
+}
+
+@test "stale_backup_problems: reports a missing offsite record when a remote is set" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(_days_ago 1)"
+    RCLONE_REMOTE="gdrive:x"
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"No complete offsite copy"* ]]
+}
+
+@test "stale_backup_problems: reports an offsite copy past the limit" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(_days_ago 1)"
+    RCLONE_REMOTE="gdrive:x"
+    echo "$(_days_ago 20).tar.zst.gpg" > "$BACKUP_ROOT/.offsite-last-complete"
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"offsite copy"*"20 days old"* ]]
+}
+
+@test "stale_backup_problems: a recent offsite copy is no problem" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(_days_ago 1)"
+    RCLONE_REMOTE="gdrive:x"
+    echo "$(_days_ago 1).tar.zst" > "$BACKUP_ROOT/.offsite-last-complete"
+
+    run stale_backup_problems 8
+
+    [ -z "$output" ]
+}
+
+@test "pabs-status --alert-if-stale: alerts and exits 1 when the newest backup is too old" {
+    make_sandbox
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    sandbox_backup "$(_days_ago 10)"
+
+    run bash "$SB/app/pabs-status.sh" --alert-if-stale
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"10 days old"* ]]
+    grep -q "NO RECENT BACKUP" "$SB_ALERTS"
+}
+
+@test "pabs-status --alert-if-stale: stays silent and exits 0 with a recent backup" {
+    make_sandbox
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    sandbox_backup "$(_days_ago 1)"
+
+    run bash "$SB/app/pabs-status.sh" --alert-if-stale
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$SB_ALERTS" ]
+}
+
+@test "pabs-status --alert-if-stale: uses BACKUP_MAX_AGE_DAYS from the config" {
+    make_sandbox
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    sandbox_config 'BACKUP_MAX_AGE_DAYS=2'
+    sandbox_backup "$(_days_ago 3)"
+
+    run bash "$SB/app/pabs-status.sh" --alert-if-stale
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"limit is 2"* ]]
+}
+
+@test "validate_config: rejects a BACKUP_MAX_AGE_DAYS that is not a positive integer" {
+    _source_validate
+    BACKUP_MAX_AGE_DAYS=soon
+
+    run validate_config
+
+    [[ "$output" == *"BACKUP_MAX_AGE_DAYS"* ]]
+}
+
+# Runs the cron step with the given schedule choice against a fake crontab.
+_wizard_cron() {
+    _source_wizard_step cron
+    BACKUP_SCRIPT=/opt/pabs/backup.sh
+    STATUS_SCRIPT=/opt/pabs/pabs-status.sh
+    CRONTAB="$BATS_TEST_TMPDIR/crontab"
+    : > "$CRONTAB"
+    # Reads all of stdin before it writes, as the pipeline also reads the file.
+    crontab() {
+        if [[ "$1" == -l ]]; then cat "$CRONTAB"; return; fi
+        local content
+        content=$(cat)
+        printf '%s\n' "$content" > "$CRONTAB"
+    }
+    run _step_cron <<< "$1"
+}
+
+@test "wizard: the cron step schedules the daily missed-run check" {
+    _wizard_cron 1
+
+    grep -qF "bash /opt/pabs/backup.sh" "$CRONTAB"
+    grep -qF "bash /opt/pabs/pabs-status.sh --alert-if-stale" "$CRONTAB"
+    [ "$(grep -c pabs-status "$CRONTAB")" -eq 1 ]
+}
+
+@test "wizard: the cron step sets the age limit to match the schedule" {
+    _wizard_cron 3
+
+    [ "$(_cfg_get BACKUP_MAX_AGE_DAYS)" = "2" ]
+}
+
+@test "wizard: a weekly schedule allows eight days" {
+    _wizard_cron 1
+
+    [ "$(_cfg_get BACKUP_MAX_AGE_DAYS)" = "8" ]
+}
