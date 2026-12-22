@@ -63,7 +63,10 @@ list_bad_backups() { _list_dated_dirs "$1" ".bad"; }
 backup_age_days() {
     local name="${1##*/}" epoch
     epoch=$(date -d "${name:0:10} ${name:11:2}:${name:14:2}:${name:17:2}" +%s 2>/dev/null) || return 0
-    echo $(( ( $(date +%s) - epoch ) / 86400 ))
+    local seconds=$(( $(date +%s) - epoch ))
+    # Bash division rounds toward zero, which would turn a date up to a day
+    # ahead into age 0.
+    if (( seconds < 0 )); then echo -1; else echo $(( seconds / 86400 )); fi
 }
 
 # stale_backup_problems MAX_DAYS
@@ -82,7 +85,9 @@ stale_backup_problems() {
         echo "No complete backup exists in $BACKUP_ROOT"
     else
         age=$(backup_age_days "$newest")
-        if [[ -n "$age" && $age -gt $max ]]; then
+        if [[ -z "$age" || $age -lt 0 ]]; then
+            echo "The date of the newest complete backup (${newest##*/}) cannot be trusted"
+        elif [[ $age -gt $max ]]; then
             echo "The newest complete backup (${newest##*/}) is $age days old, the limit is $max"
         fi
     fi
@@ -94,7 +99,9 @@ stale_backup_problems() {
     fi
     name=$(< "$BACKUP_ROOT/.offsite-last-complete")
     age=$(backup_age_days "$name")
-    if [[ -n "$age" && $age -gt $max ]]; then
+    if [[ -z "$age" || $age -lt 0 ]]; then
+        echo "The date of the newest complete offsite copy (${name:0:60}) cannot be trusted"
+    elif [[ $age -gt $max ]]; then
         echo "The newest complete offsite copy ($name) is $age days old, the limit is $max"
     fi
 }
