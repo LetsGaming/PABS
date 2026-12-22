@@ -114,6 +114,8 @@ VM disk images are not backed up. Agent bundles contain application state. Rebui
 
 Reports USB mount state, drive health (kernel I/O errors, filesystem error counters, SMART), latest backup integrity, VM agent reachability, and offsite status.
 
+A backup that does not run sends no failure alert. The setup wizard therefore schedules `pabs-status.sh --alert-if-stale` once a day. It alerts when no recent complete backup exists, on the USB drive or offsite.
+
 Exit codes: `0` OK · `1` error · `2` warning.
 
 Add `--json` for machine-readable output (newline-delimited JSON, one object per check plus a summary) — suitable for a Prometheus textfile collector or log shipper.

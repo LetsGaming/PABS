@@ -55,6 +55,9 @@ validate_config() {
     _is_pint "${KEEP_BACKUPS:-}" \
         || { log_err "KEEP_BACKUPS must be an integer ≥ 1 (got '${KEEP_BACKUPS:-}')"; : $(( errors++ )); }
 
+    [[ -z "${BACKUP_MAX_AGE_DAYS:-}" ]] || _is_pint "$BACKUP_MAX_AGE_DAYS" \
+        || { log_err "BACKUP_MAX_AGE_DAYS must be an integer ≥ 1 (got '$BACKUP_MAX_AGE_DAYS')"; : $(( errors++ )); }
+
     # (VM_AGENT_KEEP_BUNDLES was removed in 3.6 — a leftover value in an old
     # config.sh is harmless and simply ignored.)
     for var in VM_AGENT_MAX_PARALLEL VM_AGENT_TIMEOUT VM_AGENT_PULL_TIMEOUT \

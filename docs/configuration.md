@@ -48,6 +48,17 @@ KEEP_BACKUPS=4    # ~1 month at weekly cadence
 KEEP_BACKUPS=8    # ~2 months
 ```
 
+### `BACKUP_MAX_AGE_DAYS`
+
+**Type:** positive integer | **Default:** `8`
+
+`pabs-status.sh --alert-if-stale` sends an alert when the newest complete backup on the USB drive is older than this many days. With `RCLONE_REMOTE` set, the same limit applies to the newest complete offsite copy. It also alerts when the drive is not mounted or no complete backup exists. Set the value to the days between two scheduled runs plus one. The setup wizard does that and schedules the check daily.
+
+```bash
+BACKUP_MAX_AGE_DAYS=8    # weekly backups
+BACKUP_MAX_AGE_DAYS=2    # daily backups
+```
+
 ### Filesystem requirement
 
 PABS requires the USB partition to be formatted as **ext4**. exFAT, FAT32, and NTFS are not supported — rsync cannot create symlinks or set Unix permissions on those filesystems, so the transfer fails.
