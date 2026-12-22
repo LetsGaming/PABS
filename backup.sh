@@ -199,6 +199,7 @@ RUN_NOTICES=()
 maybe_run "mkdir staging $STAGE_DIR" mkdir -p "$STAGE_DIR"
 
 # --- Backup sections — all output goes to STAGE_DIR on local SSD --------
+phase_begin sections
 maybe_run "section_proxmox_configs"   section_proxmox_configs
 maybe_run "section_vm_ct_definitions" section_vm_ct_definitions
 maybe_run "section_cron_jobs"         section_cron_jobs
@@ -206,7 +207,9 @@ maybe_run "section_firewall"          section_firewall
 maybe_run "section_ssh_keys"          section_ssh_keys
 maybe_run "section_system_state"      section_system_state
 maybe_run "section_custom_scripts"    section_custom_scripts
+phase_begin agents
 maybe_run "section_vm_agents"         section_vm_agents
+phase_end
 
 if [[ "$DRY_RUN" == "true" ]]; then
     check_agent_reachability
@@ -225,10 +228,12 @@ fi
 
 # Verify integrity on local SSD before a single byte goes to USB.
 # A failed check aborts cleanly; _on_exit cleans up STAGE_DIR.
+phase_begin manifest
 generate_and_verify_manifest
 
 # --- Atomic USB commit sequence -----------------------------------------
 
+phase_begin usb_transfer
 ensure_usb_space
 
 log "Flushing local write buffers..."
@@ -278,6 +283,7 @@ rm -rf "$STAGE_DIR"
 # Re-attach trap for post-commit work (generate_restore_script, verification)
 trap '_on_exit' ERR EXIT
 
+phase_begin usb_verify
 generate_restore_script
 generate_readme
 generate_dr_playbook
@@ -297,10 +303,13 @@ if ! verify_manifest_on_usb; then
 fi
 
 # Offsite sync — runs only if RCLONE_REMOTE is configured, non-fatal on failure
+phase_begin offsite
 offsite_sync
 
 # Rotate old backups only after the new one is successfully committed
+phase_begin rotation
 rotate_old_backups
+phase_end
 
 release_lock
 trap - ERR EXIT
@@ -314,6 +323,12 @@ log "Size     : $BACKUP_SIZE"
 log "Warnings : $WARNINGS"
 log "Errors   : $ERRORS"
 log "========================================"
+
+phase_table
+run_result=success
+[[ $ERRORS -eq 0 ]] || run_result=errors
+write_run_summary "$FINAL_DIR" "$run_result" 2>>"$LOG" \
+    || log_warn "Could not write RUN-SUMMARY.json to $FINAL_DIR"
 
 # Skipped-item report (audit BUG-01/03): everything an agent reported as NOT
 # backed up is repeated here and appended to the alert, so a data gap can

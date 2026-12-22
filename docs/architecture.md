@@ -70,8 +70,11 @@ backup.sh
 ├── rotate_old_backups
 │
 ├── release_lock
+├── phase_table, write_run_summary   seconds per phase, to the log and RUN-SUMMARY.json
 └── dispatch_alert             SUCCESS, or the error count (exit 1)
 ```
+
+`RUN-SUMMARY.json` in the backup directory holds the result, the warning and error counts, and the seconds each phase took: `sections`, `agents`, `manifest`, `usb_transfer`, `usb_verify`, `offsite`, `rotation`. It is written after the manifest, so the manifest does not list it.
 
 `--dry-run` writes nothing and sends nothing. It runs the checks, logs what each section would do, and connects to every agent host over SSH.
 
