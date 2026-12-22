@@ -55,8 +55,6 @@ source "$PABS_DIR/src/lib/usb_health.sh"
 source "$PABS_DIR/src/lib/host_health.sh"
 
 if [[ "$STALE_MODE" == "true" ]]; then
-    # A running backup is about to change the answer.
-    ! lock_is_held "$LOCK_FILE" || exit 0
     mapfile -t stale_problems < <(stale_backup_problems "${BACKUP_MAX_AGE_DAYS:-8}")
     if [[ ${#stale_problems[@]} -eq 0 ]]; then
         echo "A recent complete backup exists."

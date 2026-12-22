@@ -2949,3 +2949,35 @@ _wizard_cron() {
 
     [ "$(_cfg_get BACKUP_MAX_AGE_DAYS)" = "8" ]
 }
+
+@test "stale_backup_problems: a backup dated in the future is a problem" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(date -d '30 days' +%Y-%m-%d_%H-%M-%S)"
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"cannot be trusted"* ]]
+}
+
+@test "stale_backup_problems: an offsite record without a readable date is a problem" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(_days_ago 1)"
+    RCLONE_REMOTE="gdrive:x"
+    echo "garbage" > "$BACKUP_ROOT/.offsite-last-complete"
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"offsite"*"cannot be trusted"* ]]
+}
+
+@test "pabs-status --alert-if-stale: a held lock does not silence the alert" {
+    make_sandbox
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    sandbox_backup "$(_days_ago 10)"
+    printf '\nlock_is_held() { return 0; }\n' >> "$SB/app/src/lib/backups.sh"
+
+    run bash "$SB/app/pabs-status.sh" --alert-if-stale
+
+    [ "$status" -eq 1 ]
+    grep -q "NO RECENT BACKUP" "$SB_ALERTS"
+}
