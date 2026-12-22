@@ -2701,3 +2701,76 @@ _ha_entry() { printf '{"slug":"%s","name":"%s","date":"%s","type":"full"}' "$@";
     grep -q 'Exported 1 stacks' "$BATS_TEST_TMPDIR/err"
     [ -f "$BATS_TEST_TMPDIR/stage/portainer-stacks/web/docker-compose.yml" ]
 }
+
+# ---------------------------------------------------------------------------
+# Phase timing and the run summary
+# ---------------------------------------------------------------------------
+
+@test "phase timer: lists each phase with its seconds, in order, and the total" {
+    strict_run "LOG='$BATS_TEST_TMPDIR/backup.log'; SCRIPT_VERSION=test; WARNINGS=0; ERRORS=0
+        source '$PABS_DIR/src/lib/core.sh'
+        trap - ERR EXIT
+        SECONDS=0;  phase_begin agents
+        SECONDS=7;  phase_begin manifest
+        SECONDS=10; phase_end
+        phase_table"
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"agents"*"7s"*"manifest"*"3s"*"total"*"10s"* ]]
+}
+
+@test "phase timer: phase_end without an open phase records nothing" {
+    strict_run "LOG='$BATS_TEST_TMPDIR/backup.log'; SCRIPT_VERSION=test; WARNINGS=0; ERRORS=0
+        source '$PABS_DIR/src/lib/core.sh'
+        trap - ERR EXIT
+        phase_end
+        echo \"count=\${#PHASE_NAMES[@]}\""
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"count=0"* ]]
+}
+
+@test "backup.sh: writes RUN-SUMMARY.json with every phase and the result" {
+    make_sandbox
+
+    run_backup
+
+    [ "$status" -eq 0 ]
+    local summary
+    summary=$(echo "$SB_ROOT"/20*/RUN-SUMMARY.json)
+    [ -f "$summary" ]
+    local phase
+    for phase in sections agents manifest usb_transfer usb_verify offsite rotation; do
+        grep -q "\"name\": \"$phase\"" "$summary"
+    done
+    grep -q '"result": "success"' "$summary"
+    grep -q '"errors": 0' "$summary"
+    grep -q '"total_seconds": [0-9]' "$summary"
+    [[ "$output" == *"Phase timing"*"usb_verify"*"total"* ]]
+    if command -v python3 >/dev/null 2>&1; then
+        command python3 -m json.tool "$summary" >/dev/null
+    fi
+}
+
+@test "backup.sh: the run summary reports a run with errors" {
+    make_sandbox
+    sandbox_config 'VM_AGENTS=("web 10.0.0.1 root /opt/agent.sh")'
+    export SB_FAIL_AGENTS=web
+
+    run_backup
+
+    [ "$status" -eq 1 ]
+    grep -q '"result": "errors"' "$SB_ROOT"/20*/RUN-SUMMARY.json
+    grep -q '"errors": [1-9]' "$SB_ROOT"/20*/RUN-SUMMARY.json
+}
+
+@test "backup.sh: --verify passes on a backup that holds a run summary" {
+    make_sandbox
+    run_backup
+    [ "$status" -eq 0 ]
+
+    run_backup --verify
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Integrity OK"* ]]
+}
