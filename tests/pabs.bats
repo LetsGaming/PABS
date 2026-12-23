@@ -3710,3 +3710,408 @@ _restic_bundle_from() {
 
     [ ! -e "$BATS_TEST_TMPDIR/tar-extracts" ]
 }
+
+# ---------------------------------------------------------------------------
+# Fault injection: a verified backup exists at every point of a run
+#
+# Each case starts with one good backup on the USB and offsite, runs a second
+# backup that fails or is killed at one step, and then checks that a complete
+# backup still verifies in both places and that the next run works again.
+# ---------------------------------------------------------------------------
+
+# _fault_sandbox: a restic sandbox that already holds one verified backup.
+_fault_sandbox() {
+    _sandbox_restic
+    run_backup
+    [ "$status" -eq 0 ] || { echo "the first run failed: $output"; return 1; }
+    rm -f "$SB_ALERTS"
+    sleep 1.1
+}
+
+# _fault_inject STEP KIND
+# KIND fail: the step fails without doing its work.
+# KIND kill: the step does its work and the run is then killed with SIGKILL.
+# STEP is a function of backup.sh, or rsync, or rename (the final rename on
+# the USB), or rename-bad (the rename of a corrupt backup to <date>.bad), or
+# restic:<subcommand>, or none.
+_fault_inject() {
+    export SB_FAULT_STEP="$1" SB_FAULT_KIND="$2"
+    cat >> "$SB/app/src/helpers/output.sh" <<'INJECT'
+
+_fault_now() { [[ "$SB_FAULT_KIND" != kill ]] || kill -9 $$; return 1; }
+case "${SB_FAULT_STEP:-}" in
+    ""|none) ;;
+    rename-bad)
+        mv() {
+            [[ "$2" != *.bad ]] || return 1
+            command mv "$@"
+        }
+        ;;
+    rename)
+        mv() {
+            if [[ "$1" == *.tmp && "$2" == "$FINAL_DIR" ]]; then
+                [[ "$SB_FAULT_KIND" != kill ]] || command mv "$@"
+                _fault_now; return
+            fi
+            command mv "$@"
+        }
+        ;;
+    restic:*)
+        restic() {
+            if [[ " $* " == *" ${SB_FAULT_STEP#restic:} "* && " $* " != *" --dry-run "* ]]; then
+                [[ "$SB_FAULT_KIND" != kill ]] || command restic "$@"
+                _fault_now; return
+            fi
+            command restic "$@"
+        }
+        ;;
+    *)
+        eval "$(declare -f "$SB_FAULT_STEP" | sed "1s/^$SB_FAULT_STEP /_fault_orig /")"
+        eval "$SB_FAULT_STEP() {
+            [[ \"\$SB_FAULT_KIND\" != kill ]] || _fault_orig \"\$@\"
+            _fault_now
+        }"
+        ;;
+esac
+INJECT
+}
+
+# A complete backup verifies on the USB, and a complete snapshot restores
+# from the remote and matches its checksum list.
+_assert_backup_exists() {
+    local newest
+    newest=$(VM_AGENTS=(); source "$PABS_DIR/src/lib/backups.sh"; newest_complete_backup "$SB_ROOT")
+    [ -n "$newest" ] || { echo "no complete backup on the USB"; return 1; }
+    bash "$SB/app/backup.sh" --verify="$newest" >/dev/null || { echo "USB backup $newest does not verify"; return 1; }
+
+    local id restored="$SB/restored-$RANDOM"
+    _fault_restic check >/dev/null || { echo "restic check failed"; return 1; }
+    id=$(_fault_restic snapshots --tag pabs,complete --json | grep -o '"short_id":"[0-9a-f]*"' | cut -d'"' -f4 | tail -1)
+    [ -n "$id" ] || { echo "no complete offsite snapshot"; return 1; }
+    _fault_restic restore "$id" --target "$restored" >/dev/null || { echo "restore failed"; return 1; }
+    ( cd "$restored" && sha256sum --quiet --check OFFSITE-MANIFEST.sha256 ) || { echo "restored snapshot does not match"; return 1; }
+    rm -rf "$restored"
+}
+
+_fault_restic() {
+    RESTIC_PASSWORD=sandbox-pass RESTIC_CACHE_DIR="$SB/cache" \
+        command restic -r "rclone:$SB/remote/restic" "$@" 2>/dev/null
+}
+
+# _fault_case STEP KIND [ENV=VALUE...]
+_fault_case() {
+    local step="$1" kind="$2" setting
+    shift 2
+    _fault_sandbox
+    for setting in "$@"; do export "${setting?}"; done
+    _fault_inject "$step" "$kind"
+
+    run_backup
+    echo "faulted run: status $status"
+    echo "$output" | tail -15
+
+    # A run that fails without being killed says so.
+    if [[ "$kind" == fail && "$status" -ne 0 ]]; then
+        [ -s "$SB_ALERTS" ] || { echo "the failed run sent no alert"; return 1; }
+    fi
+    _assert_backup_exists
+
+    # The next normal run works again and leaves nothing behind.
+    for setting in "$@"; do unset "${setting%%=*}"; done
+    export SB_FAULT_STEP=""
+    sleep 1.1
+    run_backup
+    echo "next run: status $status"
+    echo "$output" | tail -15
+    [ "$status" -eq 0 ]
+    _assert_backup_exists
+    [ -z "$(find "$SB_STAGE" -maxdepth 1 \( -name '.tmp-*' -o -name '.offsite-unpack-*' -o -name '.restic-probe-*' \))" ]
+    [ -z "$(find "$SB_ROOT" -maxdepth 1 -name '*.tmp')" ]
+}
+
+@test "fault: the agent section fails"            { _fault_case section_vm_agents fail; }
+@test "fault: killed after the agent section"     { _fault_case section_vm_agents kill; }
+@test "fault: the manifest step fails"            { _fault_case generate_and_verify_manifest fail; }
+@test "fault: killed after the manifest step"     { _fault_case generate_and_verify_manifest kill; }
+@test "fault: the USB space step fails"           { _fault_case ensure_usb_space fail; }
+@test "fault: killed after the USB space step"    { _fault_case ensure_usb_space kill; }
+@test "fault: the copy to the USB fails"          { _fault_case rsync fail; }
+@test "fault: killed after the copy to the USB"   { _fault_case rsync kill; }
+@test "fault: the final rename fails"             { _fault_case rename fail; }
+@test "fault: killed after the final rename"      { _fault_case rename kill; }
+@test "fault: writing the restore script fails"   { _fault_case generate_restore_script fail; }
+@test "fault: killed after the restore script"    { _fault_case generate_restore_script kill; }
+@test "fault: writing the recovery playbook fails" { _fault_case generate_dr_playbook fail; }
+@test "fault: extending the manifest fails"       { _fault_case extend_manifest_on_usb fail; }
+@test "fault: killed after extending the manifest" { _fault_case extend_manifest_on_usb kill; }
+@test "fault: the copy on the USB is corrupt"     { _fault_case none fail SB_CORRUPT=1; }
+@test "fault: killed after the USB check"         { _fault_case verify_manifest_on_usb kill; }
+@test "fault: a corrupt copy cannot be renamed to .bad" { _fault_case rename-bad fail SB_CORRUPT=1; }
+@test "fault: killed after a bad backup is set aside" { _fault_case set_aside_bad_backup kill SB_CORRUPT=1; }
+@test "fault: preparing the offsite tree fails"   { _fault_case offsite_build_tree fail; }
+@test "fault: killed after the offsite tree is ready" { _fault_case offsite_build_tree kill; }
+@test "fault: the offsite upload fails"           { _fault_case restic:backup fail; }
+@test "fault: killed after the offsite upload"    { _fault_case restic:backup kill; }
+@test "fault: the offsite check fails"            { _fault_case restic:check fail; }
+@test "fault: killed after the offsite check"     { _fault_case restic:check kill; }
+@test "fault: removing older snapshots fails"     { _fault_case restic:forget fail; }
+@test "fault: killed after older snapshots are removed" { _fault_case restic:forget kill; }
+@test "fault: the rotation on the USB fails"      { _fault_case rotate_old_backups fail; }
+@test "fault: killed after the rotation on the USB" { _fault_case rotate_old_backups kill; }
+@test "fault: writing the run summary fails"      { _fault_case write_run_summary fail; }
+@test "fault: the USB drive is read-only at the copy" { _fault_case rsync fail SB_USB_FREE_KB=1; }
+
+@test "_offsite_inodes_free: keeps a reserve and tells a full inode table from none" {
+    _restic_run
+    df() { printf 'Filesystem Inodes IUsed IFree IUse%% Mounted\nfake %s 1 %s 1%% /\n' "$INODES_TOTAL" "$INODES_FREE"; }
+
+    INODES_TOTAL=5000000 INODES_FREE=4000000
+    run _offsite_inodes_free 1000
+    [ "$status" -eq 0 ]
+
+    INODES_TOTAL=5000000 INODES_FREE=10500
+    run _offsite_inodes_free 1000
+    [ "$status" -ne 0 ]
+
+    INODES_TOTAL=5000000 INODES_FREE=0
+    run _offsite_inodes_free 1
+    [ "$status" -ne 0 ]
+
+    INODES_TOTAL=0 INODES_FREE=0
+    run _offsite_inodes_free 1000
+    [ "$status" -eq 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# Offsite restore check
+# ---------------------------------------------------------------------------
+
+@test "backup.sh --verify-offsite: restores the newest complete snapshot and confirms it" {
+    _sandbox_restic
+    run_backup
+    [ "$status" -eq 0 ]
+    rm -f "$SB_ALERTS"
+
+    run_backup --verify-offsite
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Offsite restore check passed"* ]]
+    [ ! -e "$SB_ALERTS" ]
+    [ -z "$(find "$SB_STAGE" -maxdepth 1 -name '.offsite-verify-*')" ]
+    grep -q '^20' "$SB_ROOT/.offsite-last-restore-check"
+}
+
+@test "backup.sh --verify-offsite: a damaged repository fails the check and alerts" {
+    _sandbox_restic
+    run_backup
+    [ "$status" -eq 0 ]
+    rm -f "$SB_ALERTS"
+    local pack
+    for pack in $(find "$SB/remote/restic/data" -type f); do
+        printf 'damage' | dd of="$pack" bs=1 seek=40 conv=notrunc 2>/dev/null
+    done
+    rm -rf "$SB_STAGE/.restic-cache"
+
+    run_backup --verify-offsite
+
+    [ "$status" -eq 1 ]
+    grep -q "OFFSITE RESTORE CHECK FAILED" "$SB_ALERTS"
+    [ -z "$(find "$SB_STAGE" -maxdepth 1 -name '.offsite-verify-*')" ]
+    [ ! -e "$SB_ROOT/.offsite-last-restore-check" ]
+}
+
+@test "backup.sh --verify-offsite: without a complete snapshot it fails and alerts" {
+    _sandbox_restic
+
+    run_backup --verify-offsite
+
+    [ "$status" -eq 1 ]
+    grep -q "OFFSITE RESTORE CHECK FAILED" "$SB_ALERTS"
+}
+
+@test "backup.sh --verify-offsite: says that it needs the restic engine" {
+    make_sandbox
+
+    run_backup --verify-offsite
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"needs OFFSITE_ENGINE=restic"* ]]
+}
+
+@test "offsite restic: each run reads back a share of the uploaded data" {
+    _restic_run
+    OFFSITE_CHECK_DATA_PERCENT=5
+    restic() {
+        [[ " $* " != *" check "* ]] || echo "$*" >> "$BATS_TEST_TMPDIR/checks"
+        command restic "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f restic
+
+    grep -q -- "--read-data-subset 5%" "$BATS_TEST_TMPDIR/checks"
+}
+
+@test "offsite restic: OFFSITE_CHECK_DATA_PERCENT=0 checks the structure only" {
+    _restic_run
+    OFFSITE_CHECK_DATA_PERCENT=0
+    restic() {
+        [[ " $* " != *" check "* ]] || echo "$*" >> "$BATS_TEST_TMPDIR/checks"
+        command restic "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f restic
+
+    ! grep -q -- "--read-data-subset" "$BATS_TEST_TMPDIR/checks"
+}
+
+@test "validate_config: rejects an OFFSITE_CHECK_DATA_PERCENT above 100" {
+    _source_validate
+    OFFSITE_CHECK_DATA_PERCENT=250
+
+    run validate_config
+
+    [[ "$output" == *"OFFSITE_CHECK_DATA_PERCENT"* ]]
+}
+
+@test "wizard: the cron step schedules the monthly offsite restore check for the restic engine" {
+    _source_wizard_step cron
+    _cfg_set OFFSITE_ENGINE restic
+    _cfg_set RCLONE_REMOTE gdrive:x
+    BACKUP_SCRIPT=/opt/pabs/backup.sh
+    STATUS_SCRIPT=/opt/pabs/pabs-status.sh
+    CRONTAB="$BATS_TEST_TMPDIR/crontab"
+    : > "$CRONTAB"
+    crontab() {
+        if [[ "$1" == -l ]]; then cat "$CRONTAB"; return; fi
+        local content
+        content=$(cat)
+        printf '%s\n' "$content" > "$CRONTAB"
+    }
+
+    run _step_cron <<< "1"
+
+    grep -qF "bash /opt/pabs/backup.sh --verify-offsite" "$CRONTAB"
+    [ "$(grep -c "backup.sh" "$CRONTAB")" -eq 2 ]
+}
+
+@test "wizard: the cron step adds no restore check for the archive engine" {
+    _wizard_cron 1
+
+    ! grep -qF -- "--verify-offsite" "$CRONTAB"
+}
+
+@test "recovery playbook: with the restic engine it gives the restic restore commands" {
+    stub_logger
+    SCRIPT_VERSION=test; FINAL_DIR="$BATS_TEST_TMPDIR/backup"
+    RCLONE_REMOTE="gdrive:proxmox-backup"; OFFSITE_ENGINE=restic; RCLONE_ENCRYPTION_PASSWORD=secret-pass
+    mkdir -p "$FINAL_DIR"
+    source "$PABS_DIR/src/lib/offsite.sh"
+    source "$PABS_DIR/src/helpers/output.sh"
+
+    generate_dr_playbook
+
+    local doc="$FINAL_DIR/DISASTER-RECOVERY.md"
+    grep -qF 'restic -r "rclone:gdrive:proxmox-backup/restic" restore latest --tag complete' "$doc"
+    grep -qF 'sha256sum --quiet --check OFFSITE-MANIFEST.sha256' "$doc"
+    grep -qF 'apt install rclone restic' "$doc"
+    ! grep -qF 'gpg -d' "$doc"
+    ! grep -qF 'secret-pass' "$doc"
+}
+
+# ---------------------------------------------------------------------------
+# Status overview: what is backed up, how, why, where, and what is not
+# ---------------------------------------------------------------------------
+
+@test "backup.sh: the run summary lists what was not backed up, as valid JSON" {
+    make_sandbox
+    printf '\nsection_cron_jobs() { RUN_NOTICES+=('"'"'volume "x" at C:\\data NOT backed up'"'"'); }\n' >> "$SB/app/src/lib/sections.sh"
+
+    run_backup
+
+    local summary
+    summary=$(echo "$SB_ROOT"/20*/RUN-SUMMARY.json)
+    grep -q '"notices": \[' "$summary"
+    grep -qF 'volume \"x\" at C:\\data NOT backed up' "$summary"
+    if command -v python3 >/dev/null 2>&1; then
+        [ "$(command python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["notices"][0])' "$summary")" = 'volume "x" at C:\data NOT backed up' ]
+    fi
+}
+
+# A sandbox with one agent and one finished run. $1 is the type the agent
+# reports, empty for an agent that does not answer.
+_overview_sandbox() {
+    make_sandbox
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    sandbox_config 'VM_AGENTS=("web 10.0.0.1 root /opt/agent.sh")'
+    export SB_AGENT_TYPE="$1"
+    ssh() {
+        [[ -n "$SB_AGENT_TYPE" ]] || return 255
+        [[ "$*" != *"--type"* ]] || echo "$SB_AGENT_TYPE"
+    }
+    export -f ssh
+}
+
+@test "pabs-status: the overview says what an agent backs up and why" {
+    _overview_sandbox docker
+    run_backup
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"What Is Backed Up"* ]]
+    [[ "$output" == *"[web] docker: compose files"* ]]
+    [[ "$output" == *"why:"* ]]
+    [[ "$output" == *"/etc/pve"* ]]
+}
+
+@test "pabs-status: the overview names what is not backed up" {
+    _overview_sandbox docker
+    printf '\nsection_cron_jobs() { RUN_NOTICES+=("volume x NOT backed up"); }\n' >> "$SB/app/src/lib/sections.sh"
+    run_backup
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"NOT backed up"*"Virtual disks"* ]]
+    [[ "$output" == *"Last run: volume x NOT backed up"* ]]
+}
+
+@test "pabs-status: the overview reports an agent without data in the newest backup" {
+    _overview_sandbox docker
+    export SB_FAIL_AGENTS=web
+    run_backup
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"[web] has no data in the newest backup"* ]]
+}
+
+@test "pabs-status: the overview says where the copies are" {
+    _overview_sandbox docker
+    run_backup
+    local newest
+    newest=$(basename "$(ls -d "$SB_ROOT"/20*/)")
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"Where the copies are"* ]]
+    [[ "$output" == *"USB drive: newest complete backup $newest"* ]]
+    [[ "$output" == *"Offsite: not configured"* ]]
+}
+
+@test "pabs-status: the overview copes with an agent that does not tell its type" {
+    _overview_sandbox ""
+    run_backup
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"[web] type not known"* ]]
+}
+
+@test "pabs-status: the overview says so when no complete backup exists" {
+    _overview_sandbox docker
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"USB drive: no complete backup exists"* ]]
+}
