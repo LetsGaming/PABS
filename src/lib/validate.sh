@@ -124,6 +124,11 @@ validate_config() {
             ;;
         *) log_err "OFFSITE_ENGINE must be 'archive' or 'restic' (got '${OFFSITE_ENGINE:-}')"; : $(( errors++ )) ;;
     esac
+    if [[ -n "${OFFSITE_CHECK_DATA_PERCENT:-}" ]] \
+            && { ! _is_uint "$OFFSITE_CHECK_DATA_PERCENT" || [[ $OFFSITE_CHECK_DATA_PERCENT -gt 100 ]]; }; then
+        log_err "OFFSITE_CHECK_DATA_PERCENT must be an integer from 0 to 100 (got '$OFFSITE_CHECK_DATA_PERCENT')"
+        : $(( errors++ ))
+    fi
     case "${OFFSITE_RESET_WHEN_FULL:-false}" in
         true|false) ;;
         *) log_err "OFFSITE_RESET_WHEN_FULL must be 'true' or 'false' (got '${OFFSITE_RESET_WHEN_FULL:-}')"; : $(( errors++ )) ;;

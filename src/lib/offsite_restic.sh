@@ -172,14 +172,18 @@ _offsite_entry_count() {
     ) || true
 }
 
-# True when the staging filesystem has COUNT inodes free, or does not report
-# its inodes.
+# Inodes that have to stay free in the staging filesystem after an unpack.
+OFFSITE_INODE_RESERVE=10000
+
+# True when the staging filesystem has COUNT inodes free on top of the
+# reserve. A filesystem without a fixed inode table reports a total of 0 and
+# has no such limit.
 _offsite_inodes_free() {
-    local free
-    free=$(df -Pi "$LOCAL_STAGE_BASE" 2>/dev/null | awk 'NR==2{print $4}') || return 0
-    [[ "$free" =~ ^[0-9]+$ ]] || return 0
-    # Filesystems without a fixed inode table report 0.
-    (( free == 0 || $1 < free ))
+    local total="" free=""
+    read -r total free < <(df -Pi "$LOCAL_STAGE_BASE" 2>/dev/null | awk 'NR==2{print $2, $4}') || true
+    [[ "$total" =~ ^[0-9]+$ && "$free" =~ ^[0-9]+$ ]] || return 0
+    (( total > 0 )) || return 0
+    (( $1 + OFFSITE_INODE_RESERVE < free ))
 }
 
 # _offsite_unpack_bundle BUNDLE SCRATCH
@@ -406,7 +410,12 @@ offsite_restic_sync() {
         return 0
     fi
 
-    if ! _restic check >/dev/null 2>>"$LOG"; then
+    # The check reads the structure of the repository, and reads back a share
+    # of the stored data to compare it with its checksums.
+    local -a check_args=(check)
+    local percent="${OFFSITE_CHECK_DATA_PERCENT:-2}"
+    [[ $percent -le 0 ]] || check_args+=(--read-data-subset "${percent}%")
+    if ! _restic "${check_args[@]}" >/dev/null 2>>"$LOG"; then
         _offsite_restic_fail "the restic check of the repository found a problem. Nothing was removed"
         return 0
     fi
@@ -419,4 +428,55 @@ offsite_restic_sync() {
     fi
 
     _offsite_restic_forget || log_warn "Offsite: could not remove older snapshots, will retry next run"
+}
+
+# -----------------------------------------------------------------------------
+# offsite_restic_verify: public entry point of backup.sh --verify-offsite
+# Restores the newest complete snapshot into the staging area, compares every
+# file with OFFSITE-MANIFEST.sha256 and removes the restored tree. A success
+# is recorded in $BACKUP_ROOT/.offsite-last-restore-check.
+# -----------------------------------------------------------------------------
+offsite_restic_verify() {
+    if ! offsite_keeps_stage; then
+        log_err "--verify-offsite needs OFFSITE_ENGINE=restic and RCLONE_REMOTE"
+        return 1
+    fi
+
+    local target="$LOCAL_STAGE_BASE/.offsite-verify-$DATE"
+    local problem ids id="" files=0
+    problem=$(offsite_restic_problem)
+
+    if [[ -z "$problem" ]]; then
+        if ids=$(_offsite_restic_ids pabs,complete); then
+            id=$(tail -1 <<< "$ids")
+            [[ -n "$id" ]] || problem="the repository holds no complete snapshot"
+        else
+            problem="cannot list the snapshots at $(_offsite_restic_root)"
+        fi
+    fi
+
+    if [[ -z "$problem" ]]; then
+        log "Offsite restore check: restoring snapshot $id..."
+        rm -rf "$target"
+        if ! _restic restore "$id" --target "$target" >/dev/null 2>>"$LOG"; then
+            problem="restic could not restore snapshot $id"
+        elif [[ ! -s "$target/OFFSITE-MANIFEST.sha256" ]]; then
+            problem="snapshot $id holds no checksum list"
+        elif ! ( cd "$target" && sha256sum --quiet --check OFFSITE-MANIFEST.sha256 ) >/dev/null 2>>"$LOG"; then
+            problem="snapshot $id does not match its checksum list"
+        else
+            files=$(wc -l < "$target/OFFSITE-MANIFEST.sha256")
+        fi
+    fi
+    rm -rf "$target"
+
+    if [[ -n "$problem" ]]; then
+        log_err "Offsite restore check FAILED: $problem"
+        dispatch_alert "OFFSITE RESTORE CHECK FAILED: $problem. The offsite copy may not be usable. Review: $LOG"
+        return 1
+    fi
+
+    printf '%s %s\n' "$DATE" "$id" > "$BACKUP_ROOT/.offsite-last-restore-check" \
+        || log_warn "Offsite: could not record the restore check"
+    log "  ✓ Offsite restore check passed: snapshot $id, $files file(s) match their checksums"
 }
