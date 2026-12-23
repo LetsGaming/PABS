@@ -24,6 +24,11 @@ TARGET_UUID=""
 # The newest complete backup is never rotated, so one more can remain.
 KEEP_BACKUPS=4
 
+# The daily check (pabs-status.sh --alert-if-stale) sends an alert when the
+# newest complete backup is older than this many days. Set it to the days
+# between two scheduled runs plus one. The setup wizard does that.
+BACKUP_MAX_AGE_DAYS=8
+
 # -----------------------------------------------------------------------------
 # LOCAL STAGING
 # -----------------------------------------------------------------------------
@@ -175,6 +180,28 @@ BACKUP_ZFS="true"
 #
 # Leave empty to disable offsite sync entirely.
 RCLONE_REMOTE=""
+
+# How the backup goes offsite.
+#   "archive"  One archive per backup, <DATE>.tar.zst or <DATE>.tar.zst.gpg.
+#              Every run uploads everything.
+#   "restic"   A restic repository in <RCLONE_REMOTE>/restic. A run uploads only
+#              the data that changed, and older data is removed only after the
+#              new upload is verified. Needs: apt install restic, and
+#              RCLONE_ENCRYPTION_PASSWORD (restic always encrypts). It does not
+#              work with RCLONE_ENCRYPTION_METHOD="gpg-key".
+OFFSITE_ENGINE="archive"
+
+# restic engine only, for a remote too small for the old data plus the change.
+# When "true", and the upload of a complete backup does not fit, PABS removes
+# the offsite repository BEFORE the upload. There is then no offsite copy while
+# the upload runs, or after it fails. When "false", such a run uploads nothing,
+# sends an alert, and the earlier offsite copy stays.
+OFFSITE_RESET_WHEN_FULL="false"
+
+# restic engine only. After each upload PABS downloads this share of the data
+# in the repository, in percent, and compares it with its checksums. 0 checks
+# the structure only. The full check is: backup.sh --verify-offsite
+OFFSITE_CHECK_DATA_PERCENT=2
 
 # Extra rclone flags — bandwidth limit, parallel transfers, etc.
 # "--bwlimit 5M" caps upload at 5 MB/s to avoid saturating the uplink.

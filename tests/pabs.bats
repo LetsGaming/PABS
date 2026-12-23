@@ -2428,12 +2428,15 @@ _wizard_offsite() {
     AUTO_YES=true
     rclone() { [[ "$1" != listremotes ]] || echo gdrive:; }
     gpg() { :; }
+    restic() { :; }
     printf '%s\n' "$1" "$2" > "$BATS_TEST_TMPDIR/entries"
     _ask_secret() {
         head -n 1 "$BATS_TEST_TMPDIR/entries"
         sed -i 1d "$BATS_TEST_TMPDIR/entries"
     }
-    run _step_offsite < /dev/null
+    # WIZ_ANSWERS: typed answers, one per line. The first is the provider, the
+    # second the engine. Questions past the last line take their default.
+    run _step_offsite <<< "${WIZ_ANSWERS:-}"
 }
 
 @test "wizard: a passphrase mismatch leaves offsite disabled" {
@@ -2700,4 +2703,1512 @@ _ha_entry() { printf '{"slug":"%s","name":"%s","date":"%s","type":"full"}' "$@";
     [ -z "$output" ]
     grep -q 'Exported 1 stacks' "$BATS_TEST_TMPDIR/err"
     [ -f "$BATS_TEST_TMPDIR/stage/portainer-stacks/web/docker-compose.yml" ]
+}
+
+# ---------------------------------------------------------------------------
+# Phase timing and the run summary
+# ---------------------------------------------------------------------------
+
+@test "phase timer: lists each phase with its seconds, in order, and the total" {
+    strict_run "LOG='$BATS_TEST_TMPDIR/backup.log'; SCRIPT_VERSION=test; WARNINGS=0; ERRORS=0
+        source '$PABS_DIR/src/lib/core.sh'
+        trap - ERR EXIT
+        _phase_now() { echo \"\$CLOCK\"; }
+        CLOCK=0;  phase_begin agents
+        CLOCK=7;  phase_begin manifest
+        CLOCK=10; phase_end
+        phase_table"
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"agents"*"7s"*"manifest"*"3s"*"total"*"10s"* ]]
+}
+
+@test "phase timer: phase_end without an open phase records nothing" {
+    strict_run "LOG='$BATS_TEST_TMPDIR/backup.log'; SCRIPT_VERSION=test; WARNINGS=0; ERRORS=0
+        source '$PABS_DIR/src/lib/core.sh'
+        trap - ERR EXIT
+        phase_end
+        echo \"count=\${#PHASE_NAMES[@]}\""
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"count=0"* ]]
+}
+
+@test "backup.sh: writes RUN-SUMMARY.json with every phase and the result" {
+    make_sandbox
+
+    run_backup
+
+    [ "$status" -eq 0 ]
+    local summary
+    summary=$(echo "$SB_ROOT"/20*/RUN-SUMMARY.json)
+    [ -f "$summary" ]
+    local phase
+    for phase in sections agents manifest usb_transfer usb_verify offsite rotation; do
+        grep -q "\"name\": \"$phase\"" "$summary"
+    done
+    grep -q '"result": "success"' "$summary"
+    grep -q '"errors": 0' "$summary"
+    grep -q '"total_seconds": [0-9]' "$summary"
+    [[ "$output" == *"Phase timing"*"usb_verify"*"total"* ]]
+    if command -v python3 >/dev/null 2>&1; then
+        command python3 -m json.tool "$summary" >/dev/null
+    fi
+}
+
+@test "backup.sh: the run summary reports a run with errors" {
+    make_sandbox
+    sandbox_config 'VM_AGENTS=("web 10.0.0.1 root /opt/agent.sh")'
+    export SB_FAIL_AGENTS=web
+
+    run_backup
+
+    [ "$status" -eq 1 ]
+    grep -q '"result": "errors"' "$SB_ROOT"/20*/RUN-SUMMARY.json
+    grep -q '"errors": [1-9]' "$SB_ROOT"/20*/RUN-SUMMARY.json
+}
+
+@test "backup.sh: --verify passes on a backup that holds a run summary" {
+    make_sandbox
+    run_backup
+    [ "$status" -eq 0 ]
+
+    run_backup --verify
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Integrity OK"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# Missed-run alert
+# ---------------------------------------------------------------------------
+
+_source_stale() {
+    USB_MOUNT="$BATS_TEST_TMPDIR/usb"
+    BACKUP_ROOT="$USB_MOUNT/proxmox-backup"
+    VM_AGENTS=()
+    RCLONE_REMOTE=""
+    mkdir -p "$BACKUP_ROOT"
+    mountpoint() { return 0; }
+    source "$PABS_DIR/src/lib/backups.sh"
+}
+
+_days_ago() { date -d "$1 days ago" +%Y-%m-%d_%H-%M-%S; }
+
+@test "stale_backup_problems: a recent complete backup is no problem" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(_days_ago 2)"
+
+    run stale_backup_problems 8
+
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "stale_backup_problems: reports a newest complete backup past the limit" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(_days_ago 10)"
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"10 days old"*"limit is 8"* ]]
+}
+
+@test "stale_backup_problems: a recent incomplete backup does not count" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(_days_ago 10)" "$BACKUP_ROOT/$(_days_ago 1)"
+    touch "$BACKUP_ROOT/$(_days_ago 1)/INCOMPLETE"
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"10 days old"* ]]
+}
+
+@test "stale_backup_problems: reports that no complete backup exists" {
+    _source_stale
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"No complete backup"* ]]
+}
+
+@test "stale_backup_problems: reports a backup drive that is not mounted" {
+    _source_stale
+    mountpoint() { return 1; }
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"not mounted"* ]]
+}
+
+@test "stale_backup_problems: reports a missing offsite record when a remote is set" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(_days_ago 1)"
+    RCLONE_REMOTE="gdrive:x"
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"No complete offsite copy"* ]]
+}
+
+@test "stale_backup_problems: reports an offsite copy past the limit" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(_days_ago 1)"
+    RCLONE_REMOTE="gdrive:x"
+    echo "$(_days_ago 20).tar.zst.gpg" > "$BACKUP_ROOT/.offsite-last-complete"
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"offsite copy"*"20 days old"* ]]
+}
+
+@test "stale_backup_problems: a recent offsite copy is no problem" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(_days_ago 1)"
+    RCLONE_REMOTE="gdrive:x"
+    echo "$(_days_ago 1).tar.zst" > "$BACKUP_ROOT/.offsite-last-complete"
+
+    run stale_backup_problems 8
+
+    [ -z "$output" ]
+}
+
+@test "pabs-status --alert-if-stale: alerts and exits 1 when the newest backup is too old" {
+    make_sandbox
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    sandbox_backup "$(_days_ago 10)"
+
+    run bash "$SB/app/pabs-status.sh" --alert-if-stale
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"10 days old"* ]]
+    grep -q "NO RECENT BACKUP" "$SB_ALERTS"
+}
+
+@test "pabs-status --alert-if-stale: stays silent and exits 0 with a recent backup" {
+    make_sandbox
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    sandbox_backup "$(_days_ago 1)"
+
+    run bash "$SB/app/pabs-status.sh" --alert-if-stale
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$SB_ALERTS" ]
+}
+
+@test "pabs-status --alert-if-stale: uses BACKUP_MAX_AGE_DAYS from the config" {
+    make_sandbox
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    sandbox_config 'BACKUP_MAX_AGE_DAYS=2'
+    sandbox_backup "$(_days_ago 3)"
+
+    run bash "$SB/app/pabs-status.sh" --alert-if-stale
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"limit is 2"* ]]
+}
+
+@test "validate_config: rejects a BACKUP_MAX_AGE_DAYS that is not a positive integer" {
+    _source_validate
+    BACKUP_MAX_AGE_DAYS=soon
+
+    run validate_config
+
+    [[ "$output" == *"BACKUP_MAX_AGE_DAYS"* ]]
+}
+
+# Runs the cron step with the given schedule choice against a fake crontab.
+_wizard_cron() {
+    _source_wizard_step cron
+    BACKUP_SCRIPT=/opt/pabs/backup.sh
+    STATUS_SCRIPT=/opt/pabs/pabs-status.sh
+    CRONTAB="$BATS_TEST_TMPDIR/crontab"
+    : > "$CRONTAB"
+    # Reads all of stdin before it writes, as the pipeline also reads the file.
+    crontab() {
+        if [[ "$1" == -l ]]; then cat "$CRONTAB"; return; fi
+        local content
+        content=$(cat)
+        printf '%s\n' "$content" > "$CRONTAB"
+    }
+    run _step_cron <<< "$1"
+}
+
+@test "wizard: the cron step schedules the daily missed-run check" {
+    _wizard_cron 1
+
+    grep -qF "bash /opt/pabs/backup.sh" "$CRONTAB"
+    grep -qF "bash /opt/pabs/pabs-status.sh --alert-if-stale" "$CRONTAB"
+    [ "$(grep -c pabs-status "$CRONTAB")" -eq 1 ]
+}
+
+@test "wizard: the cron step sets the age limit to match the schedule" {
+    _wizard_cron 3
+
+    [ "$(_cfg_get BACKUP_MAX_AGE_DAYS)" = "2" ]
+}
+
+@test "wizard: a weekly schedule allows eight days" {
+    _wizard_cron 1
+
+    [ "$(_cfg_get BACKUP_MAX_AGE_DAYS)" = "8" ]
+}
+
+@test "stale_backup_problems: a backup dated in the future is a problem" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(date -d '30 days' +%Y-%m-%d_%H-%M-%S)"
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"cannot be trusted"* ]]
+}
+
+@test "stale_backup_problems: an offsite record without a readable date is a problem" {
+    _source_stale
+    mkdir "$BACKUP_ROOT/$(_days_ago 1)"
+    RCLONE_REMOTE="gdrive:x"
+    echo "garbage" > "$BACKUP_ROOT/.offsite-last-complete"
+
+    run stale_backup_problems 8
+
+    [[ "$output" == *"offsite"*"cannot be trusted"* ]]
+}
+
+@test "pabs-status --alert-if-stale: a held lock does not silence the alert" {
+    make_sandbox
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    sandbox_backup "$(_days_ago 10)"
+    printf '\nlock_is_held() { return 0; }\n' >> "$SB/app/src/lib/backups.sh"
+
+    run bash "$SB/app/pabs-status.sh" --alert-if-stale
+
+    [ "$status" -eq 1 ]
+    grep -q "NO RECENT BACKUP" "$SB_ALERTS"
+}
+
+# ---------------------------------------------------------------------------
+# restic offsite engine
+# ---------------------------------------------------------------------------
+
+# A staged backup with one agent bundle, already committed to the USB, and a
+# local folder as the remote. Uses the real restic, rclone, tar and zstd.
+_restic_run() {
+    command -v restic >/dev/null 2>&1 || skip "restic is not installed"
+    command -v rclone >/dev/null 2>&1 || skip "rclone is not installed"
+    command -v zstd   >/dev/null 2>&1 || skip "zstd is not installed"
+    stub_logger
+    dispatch_alert() { echo "ALERT: $*"; }
+    BACKUP_ROOT="$BATS_TEST_TMPDIR/usb/proxmox-backup"
+    LOCAL_STAGE_BASE="$BATS_TEST_TMPDIR/stage"
+    LOG="$BATS_TEST_TMPDIR/offsite.log"
+    REMOTE="$BATS_TEST_TMPDIR/remote"
+    RCLONE_REMOTE="$REMOTE"
+    RCLONE_EXTRA_OPTS=""
+    RCLONE_ENCRYPTION_PASSWORD='p@ss $HOME'
+    RCLONE_ENCRYPTION_METHOD=""
+    RCLONE_KEEP_MAX=1
+    OFFSITE_ENGINE=restic
+    VM_AGENTS=("web 192.0.2.1 root /agent.sh")
+    mkdir -p "$BACKUP_ROOT" "$LOCAL_STAGE_BASE" "$REMOTE"
+    source "$PABS_DIR/src/lib/backups.sh"
+    source "$PABS_DIR/src/lib/offsite.sh"
+    _restic_stage 2025-01-01_03-00-00 first
+}
+
+# _restic_stage DATE WORLD: stages and commits a backup whose bundle holds
+# WORLD in an inner compressed archive.
+_restic_stage() {
+    DATE="$1"
+    STAGE_DIR="$LOCAL_STAGE_BASE/.tmp-$DATE"
+    FINAL_DIR="$BACKUP_ROOT/$DATE"
+    local build="$BATS_TEST_TMPDIR/build-$DATE"
+    mkdir -p "$STAGE_DIR/vm-agents/web" "$build/inner"
+    echo "config $DATE" > "$STAGE_DIR/etc-pve.tar"
+    echo "$2" > "$build/inner/world.dat"
+    head -c 200000 /dev/zero | tr '\0' 'w' > "$build/inner/region.dat"
+    tar -C "$build/inner" -cf - . | zstd -q -o "$build/weekly.tar.zst"
+    rm -rf "$build/inner"
+    echo notes > "$build/restore-notes.txt"
+    tar -C "$build" -cf - . | zstd -q -o "$STAGE_DIR/vm-agents/web/pabs-bundle-web-$DATE.tar.zst"
+    ( cd "$STAGE_DIR" && find . -type f -print0 | sort -z | xargs -0 sha256sum > MANIFEST.sha256 )
+    mkdir -p "$FINAL_DIR"
+    cp -a "$STAGE_DIR/." "$FINAL_DIR/"
+    echo restore > "$FINAL_DIR/proxmox-restore.sh"
+    echo readme > "$FINAL_DIR/README.txt"
+    echo playbook > "$FINAL_DIR/DISASTER-RECOVERY.md"
+}
+
+_restic_cli() {
+    RESTIC_PASSWORD="$RCLONE_ENCRYPTION_PASSWORD" RESTIC_CACHE_DIR="$BATS_TEST_TMPDIR/cache" \
+        restic -r "rclone:$REMOTE/restic" "$@" 2>/dev/null
+}
+
+_restic_snapshot_count() { _restic_cli snapshots --json | grep -o '"short_id"' | wc -l; }
+
+@test "offsite restic: uploads a snapshot that restores and matches its checksum list" {
+    _restic_run
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ "$(_restic_snapshot_count)" -eq 1 ]
+    _restic_cli restore latest --target "$BATS_TEST_TMPDIR/restored" >/dev/null
+    ( cd "$BATS_TEST_TMPDIR/restored" && sha256sum --quiet --check OFFSITE-MANIFEST.sha256 )
+    [ -f "$BATS_TEST_TMPDIR/restored/proxmox-restore.sh" ]
+    [ -f "$BATS_TEST_TMPDIR/restored/MANIFEST.sha256" ]
+}
+
+@test "offsite restic: stores a compressed bundle unpacked, inner archives too" {
+    _restic_run
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    _restic_cli restore latest --target "$BATS_TEST_TMPDIR/restored" >/dev/null
+    local unpacked="$BATS_TEST_TMPDIR/restored/vm-agents/web/pabs-bundle-web-$DATE.tar.zst.unpacked"
+    [ -f "$unpacked/restore-notes.txt" ]
+    [ -f "$unpacked/weekly.tar" ]
+    [ "$(tar -xOf "$unpacked/weekly.tar" ./world.dat)" = first ]
+}
+
+@test "offsite restic: stores a plain tar bundle as it is" {
+    _restic_run
+    local bundle="$STAGE_DIR/vm-agents/web/pabs-bundle-web-$DATE.tar"
+    rm "$STAGE_DIR/vm-agents/web/"*.tar.zst
+    echo snapshot > "$bundle"
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    _restic_cli restore latest --target "$BATS_TEST_TMPDIR/restored" >/dev/null
+    [ "$(cat "$BATS_TEST_TMPDIR/restored/vm-agents/web/pabs-bundle-web-$DATE.tar")" = snapshot ]
+}
+
+@test "offsite restic: records the verified snapshot of a complete backup" {
+    _restic_run
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ "$(cat "$BACKUP_ROOT/.offsite-last-complete")" = "$DATE.restic" ]
+    grep -q "Offsite snapshot verified" "$BATS_TEST_TMPDIR/out"
+}
+
+@test "offsite restic: the second run uploads only what changed and keeps one snapshot" {
+    _restic_run
+    offsite_sync > /dev/null
+    local before
+    before=$(du -sk "$REMOTE" | cut -f1)
+    _restic_stage 2025-01-08_03-00-00 second
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ "$(_restic_snapshot_count)" -eq 1 ]
+    local after
+    after=$(du -sk "$REMOTE" | cut -f1)
+    [ $(( after - before )) -lt 100 ]
+    [ "$(cat "$BACKUP_ROOT/.offsite-last-complete")" = "2025-01-08_03-00-00.restic" ]
+    _restic_cli restore latest --target "$BATS_TEST_TMPDIR/restored" >/dev/null
+    [ "$(tar -xOf "$BATS_TEST_TMPDIR/restored/vm-agents/web/"*.unpacked/weekly.tar ./world.dat)" = second ]
+}
+
+@test "offsite restic: an incomplete backup never replaces the last complete snapshot" {
+    _restic_run
+    offsite_sync > /dev/null
+    _restic_stage 2025-01-08_03-00-00 second
+    touch "$FINAL_DIR/INCOMPLETE" "$STAGE_DIR/INCOMPLETE"
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ "$(_restic_snapshot_count)" -eq 2 ]
+    [ "$(cat "$BACKUP_ROOT/.offsite-last-complete")" = "2025-01-01_03-00-00.restic" ]
+    _restic_cli snapshots --tag complete --json | grep -q '"short_id"'
+}
+
+@test "offsite restic: a failed upload leaves the earlier snapshot and its record" {
+    _restic_run
+    offsite_sync > /dev/null
+    _restic_stage 2025-01-08_03-00-00 second
+    restic() {
+        if [[ " $* " == *" backup "* && " $* " != *" --dry-run "* ]]; then return 1; fi
+        command restic "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f restic
+
+    [ "$(_restic_snapshot_count)" -eq 1 ]
+    [ "$(cat "$BACKUP_ROOT/.offsite-last-complete")" = "2025-01-01_03-00-00.restic" ]
+    grep -q "ALERT: .*FAILED" "$BATS_TEST_TMPDIR/out"
+    _restic_cli check >/dev/null
+}
+
+@test "offsite restic: a failed check does not record the snapshot and removes nothing" {
+    _restic_run
+    offsite_sync > /dev/null
+    _restic_stage 2025-01-08_03-00-00 second
+    restic() {
+        if [[ " $* " == *" check "* ]]; then return 1; fi
+        command restic "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f restic
+
+    [ "$(_restic_snapshot_count)" -eq 2 ]
+    [ "$(cat "$BACKUP_ROOT/.offsite-last-complete")" = "2025-01-01_03-00-00.restic" ]
+    grep -q "ALERT: .*check" "$BATS_TEST_TMPDIR/out"
+}
+
+@test "offsite restic: no room on the remote uploads nothing and keeps the earlier snapshot" {
+    _restic_run
+    offsite_sync > /dev/null
+    _restic_stage 2025-01-08_03-00-00 second
+    _offsite_free_bytes() { echo 10; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ "$(_restic_snapshot_count)" -eq 1 ]
+    [ "$(cat "$BACKUP_ROOT/.offsite-last-complete")" = "2025-01-01_03-00-00.restic" ]
+    grep -q "ALERT: .*does not fit" "$BATS_TEST_TMPDIR/out"
+}
+
+@test "offsite restic: OFFSITE_RESET_WHEN_FULL replaces the repository and alerts about the gap" {
+    _restic_run
+    offsite_sync > /dev/null
+    _restic_stage 2025-01-08_03-00-00 second
+    OFFSITE_RESET_WHEN_FULL=true
+    OFFSITE_RESTIC_MARGIN_BYTES=0
+    # Full until the repository is gone.
+    _offsite_free_bytes() { if [[ -n "$(ls -A "$REMOTE/restic/snapshots" 2>/dev/null)" ]]; then echo 10; else echo 999999999; fi; }
+    _offsite_restic_repo_bytes() { echo 999999999; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ "$(_restic_snapshot_count)" -eq 1 ]
+    [ "$(cat "$BACKUP_ROOT/.offsite-last-complete")" = "2025-01-08_03-00-00.restic" ]
+    grep -q "ALERT: .*no offsite copy until" "$BATS_TEST_TMPDIR/out"
+}
+
+@test "offsite restic: an incomplete backup never triggers the reset" {
+    _restic_run
+    offsite_sync > /dev/null
+    _restic_stage 2025-01-08_03-00-00 second
+    touch "$FINAL_DIR/INCOMPLETE" "$STAGE_DIR/INCOMPLETE"
+    OFFSITE_RESET_WHEN_FULL=true
+    _offsite_free_bytes() { echo 10; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ "$(_restic_snapshot_count)" -eq 1 ]
+    [ "$(cat "$BACKUP_ROOT/.offsite-last-complete")" = "2025-01-01_03-00-00.restic" ]
+}
+
+@test "offsite restic: removes the old archives only after a verified complete snapshot" {
+    _restic_run
+    echo old > "$REMOTE/2024-12-25_03-00-00.tar.zst.gpg"
+    echo keep > "$REMOTE/holiday-photos.zip"
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ ! -e "$REMOTE/2024-12-25_03-00-00.tar.zst.gpg" ]
+    [ -e "$REMOTE/holiday-photos.zip" ]
+}
+
+@test "offsite restic: a failed upload keeps the old archives" {
+    _restic_run
+    echo old > "$REMOTE/2024-12-25_03-00-00.tar.zst.gpg"
+    restic() {
+        if [[ " $* " == *" backup "* && " $* " != *" --dry-run "* ]]; then return 1; fi
+        command restic "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f restic
+
+    [ -e "$REMOTE/2024-12-25_03-00-00.tar.zst.gpg" ]
+}
+
+@test "offsite restic: without a passphrase nothing is uploaded" {
+    _restic_run
+    RCLONE_ENCRYPTION_PASSWORD=""
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ ! -e "$REMOTE/restic" ]
+    grep -q "ALERT: .*SKIPPED" "$BATS_TEST_TMPDIR/out"
+}
+
+@test "offsite restic: the passphrase never reaches the log or the output" {
+    _restic_run
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out" 2>&1
+
+    ! grep -qF 'p@ss' "$BATS_TEST_TMPDIR/out"
+    [ ! -f "$LOG" ] || ! grep -qF 'p@ss' "$LOG"
+}
+
+@test "offsite restic: a wrong passphrase does not create a new repository" {
+    _restic_run
+    offsite_sync > /dev/null
+    RCLONE_ENCRYPTION_PASSWORD=other
+    _restic_stage 2025-01-08_03-00-00 second
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    grep -q "ALERT: .*FAILED" "$BATS_TEST_TMPDIR/out"
+    RCLONE_ENCRYPTION_PASSWORD='p@ss $HOME'
+    [ "$(_restic_snapshot_count)" -eq 1 ]
+}
+
+@test "validate_config: the restic engine needs a passphrase and refuses gpg-key" {
+    _source_validate
+    OFFSITE_ENGINE=restic
+    RCLONE_REMOTE=gdrive:x
+    RCLONE_ENCRYPTION_METHOD=gpg-key
+    RCLONE_ENCRYPTION_RECIPIENT=me
+
+    run validate_config
+
+    [[ "$output" == *"OFFSITE_ENGINE=restic"* ]]
+}
+
+@test "validate_config: rejects an unknown OFFSITE_ENGINE" {
+    _source_validate
+    OFFSITE_ENGINE=borg
+
+    run validate_config
+
+    [[ "$output" == *"OFFSITE_ENGINE must be"* ]]
+}
+
+# A sandbox run with the restic engine and a local folder as the remote.
+_sandbox_restic() {
+    command -v restic >/dev/null 2>&1 || skip "restic is not installed"
+    command -v rclone >/dev/null 2>&1 || skip "rclone is not installed"
+    make_sandbox
+    sandbox_config 'OFFSITE_ENGINE="restic"'
+    sandbox_config "RCLONE_REMOTE=\"$SB/remote\""
+    sandbox_config 'RCLONE_ENCRYPTION_PASSWORD="sandbox-pass"'
+    mkdir -p "$SB/remote"
+}
+
+_sandbox_snapshots() {
+    RESTIC_PASSWORD=sandbox-pass RESTIC_CACHE_DIR="$SB/cache" \
+        restic -r "rclone:$SB/remote/restic" snapshots --json 2>/dev/null | grep -o '"short_id"' | wc -l
+}
+
+@test "backup.sh: a restic run uploads a snapshot and leaves no staged tree behind" {
+    _sandbox_restic
+
+    run_backup
+
+    [ "$status" -eq 0 ]
+    [ "$(_sandbox_snapshots)" -eq 1 ]
+    [ -z "$(find "$SB_STAGE" -maxdepth 1 -name '.tmp-*')" ]
+    [[ "$output" == *"Offsite snapshot verified"* ]]
+}
+
+@test "backup.sh: a backup that fails the USB check is not uploaded and leaves no staged tree" {
+    _sandbox_restic
+    export SB_CORRUPT=1
+
+    run_backup
+
+    [ "$status" -eq 1 ]
+    [ "$(_sandbox_snapshots)" -eq 0 ]
+    [ -z "$(find "$SB_STAGE" -maxdepth 1 -name '.tmp-*')" ]
+}
+
+@test "backup.sh: an offsite failure with the restic engine still ends with a committed USB backup" {
+    _sandbox_restic
+    sandbox_config 'RCLONE_REMOTE="nosuchremote:pabs"'
+
+    run_backup
+
+    [ "$status" -eq 1 ]
+    [ -n "$(ls -d "$SB_ROOT"/20*/ 2>/dev/null)" ]
+    bash "$SB/app/backup.sh" --verify
+    grep -q "FAILED" "$SB_ALERTS"
+    [ -z "$(find "$SB_STAGE" -maxdepth 1 -name '.tmp-*')" ]
+}
+
+# Runs the Minecraft agent on one weekly archive. Extra environment in $1.
+_mc_agent_bundle() {
+    [ "$(id -u)" -eq 0 ] || skip "the agent runs as root"
+    command -v zstd >/dev/null || skip "needs zstd"
+    base="$BATS_TEST_TMPDIR/stage"
+    weekly="$BATS_TEST_TMPDIR/backups/server/archives/weekly"
+    mkdir -p "$base" "$weekly"
+    echo world > "$weekly/minecraft_backup_test.tar.zst"
+    export PABS_AGENT_ETC_CONFIG="$BATS_TEST_TMPDIR/agent-config" PABS_LEFTOVER_DIRS="$base"
+    run env AGENT_STAGE_BASE="$base" PABS_TYPE="minecraft" MINECRAFT_BASE="$BATS_TEST_TMPDIR/backups" \
+        MC_MIN_AGE_MINUTES=0 "$@" \
+        bash -c "bash '$PABS_DIR/src/vm-agent/agent.sh' --bundle-output /tmp/pabs-bundle-test 2>/dev/null"
+}
+
+@test "agent minecraft: MC_ARCHIVES_RSYNCABLE=true writes a plain tar that holds the archive unchanged" {
+    _mc_agent_bundle MC_ARCHIVES_RSYNCABLE=true
+
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "$base/pabs-bundle-test.tar" ]
+    [ "$(tar -xOf "$base/pabs-bundle-test.tar" ./minecraft/server/archives/minecraft_backup_test.tar.zst)" = world ]
+    [ -z "$(find "$base" -maxdepth 1 -name '*.tmp')" ]
+}
+
+@test "agent minecraft: without the setting the bundle stays a .tar.zst" {
+    _mc_agent_bundle
+
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "$base/pabs-bundle-test.tar.zst" ]
+}
+
+# Replaces the staged bundle with one built from the files in $1.
+_restic_bundle_from() {
+    rm -f "$STAGE_DIR/vm-agents/web/"*.tar.zst
+    tar -C "$1" -cf - . | zstd -q -o "$STAGE_DIR/vm-agents/web/pabs-bundle-web-$DATE.tar.zst"
+}
+
+@test "offsite restic: an inner archive never writes through a link the guest planted" {
+    _restic_run
+    local evil="$BATS_TEST_TMPDIR/evil"
+    mkdir -p "$evil/inner"
+    echo payload > "$evil/inner/f"
+    tar -C "$evil/inner" -cf - . | zstd -q -o "$evil/weekly.tar.zst"
+    rm -rf "$evil/inner"
+    ln -s "$BATS_TEST_TMPDIR/planted" "$evil/weekly.tar"
+    _restic_bundle_from "$evil"
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ ! -e "$BATS_TEST_TMPDIR/planted" ]
+    [ "$(_restic_snapshot_count)" -eq 1 ]
+}
+
+@test "offsite restic: a bundle that cannot be unpacked goes offsite packed, the others unpacked" {
+    _restic_run
+    mkdir -p "$STAGE_DIR/vm-agents/db"
+    echo "not zstd" > "$STAGE_DIR/vm-agents/db/pabs-bundle-db-$DATE.tar.zst"
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    _restic_cli restore latest --target "$BATS_TEST_TMPDIR/restored" >/dev/null
+    [ "$(cat "$BATS_TEST_TMPDIR/restored/vm-agents/db/pabs-bundle-db-$DATE.tar.zst")" = "not zstd" ]
+    [ -d "$BATS_TEST_TMPDIR/restored/vm-agents/web/pabs-bundle-web-$DATE.tar.zst.unpacked" ]
+    grep -q "WARN: .*stays packed" "$BATS_TEST_TMPDIR/out"
+    ( cd "$BATS_TEST_TMPDIR/restored" && sha256sum --quiet --check OFFSITE-MANIFEST.sha256 )
+}
+
+@test "offsite restic: a bundle that unpacks to more than the staging budget goes offsite packed" {
+    _restic_run
+    _offsite_unpack_budget() { echo 1000; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    _restic_cli restore latest --target "$BATS_TEST_TMPDIR/restored" >/dev/null
+    [ -f "$BATS_TEST_TMPDIR/restored/vm-agents/web/pabs-bundle-web-$DATE.tar.zst" ]
+    [ -z "$(find "$LOCAL_STAGE_BASE" -maxdepth 1 -name '.offsite-unpack*')" ]
+}
+
+@test "offsite restic: an inner archive past the budget stays compressed inside the unpacked bundle" {
+    _restic_run
+    # Room for the outer bundle, not for the 200 KB the inner archive holds.
+    _offsite_unpack_budget() { echo 100000; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    _restic_cli restore latest --target "$BATS_TEST_TMPDIR/restored" >/dev/null
+    local unpacked="$BATS_TEST_TMPDIR/restored/vm-agents/web/pabs-bundle-web-$DATE.tar.zst.unpacked"
+    [ -f "$unpacked/weekly.tar.zst" ]
+    [ ! -e "$unpacked/weekly.tar" ]
+}
+
+@test "offsite restic: when the snapshot list cannot be read, no snapshot is removed" {
+    _restic_run
+    offsite_sync > /dev/null
+    _restic_stage 2025-01-08_03-00-00 second
+    restic() {
+        if [[ " $* " == *" snapshots "* && " $* " == *"pabs,complete"* ]]; then return 1; fi
+        command restic "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f restic
+
+    [ "$(_restic_snapshot_count)" -eq 2 ]
+    grep -q "WARN: .*could not remove older snapshots" "$BATS_TEST_TMPDIR/out"
+}
+
+@test "offsite restic: the reset does not happen when the new backup cannot fit on the remote at all" {
+    _restic_run
+    offsite_sync > /dev/null
+    _restic_stage 2025-01-08_03-00-00 second
+    OFFSITE_RESET_WHEN_FULL=true
+    OFFSITE_RESTIC_MARGIN_BYTES=0
+    _offsite_free_bytes() { echo 10; }
+    _offsite_restic_repo_bytes() { echo 100; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ "$(_restic_snapshot_count)" -eq 1 ]
+    [ "$(cat "$BACKUP_ROOT/.offsite-last-complete")" = "2025-01-01_03-00-00.restic" ]
+    ! grep -q "Removing the offsite repository" "$BATS_TEST_TMPDIR/out"
+}
+
+@test "offsite restic: an upload that fails after the reset says that the offsite copy is gone" {
+    _restic_run
+    offsite_sync > /dev/null
+    _restic_stage 2025-01-08_03-00-00 second
+    OFFSITE_RESET_WHEN_FULL=true
+    OFFSITE_RESTIC_MARGIN_BYTES=0
+    _offsite_free_bytes() { if [[ -n "$(ls -A "$REMOTE/restic/snapshots" 2>/dev/null)" ]]; then echo 10; else echo 999999999; fi; }
+    _offsite_restic_repo_bytes() { echo 999999999; }
+    restic() {
+        if [[ " $* " == *" backup "* && " $* " != *" --dry-run "* && "$*" == *"$REMOTE"* ]]; then return 1; fi
+        command restic "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f restic
+
+    grep -q "ALERT: .*FAILED.*offsite copy was removed" "$BATS_TEST_TMPDIR/out"
+    [ ! -e "$BACKUP_ROOT/.offsite-last-complete" ]
+}
+
+@test "agent minecraft: the plain tar is never written through a link at its temporary path" {
+    [ "$(id -u)" -eq 0 ] || skip "the agent runs as root"
+    mkdir -p "$BATS_TEST_TMPDIR/stage"
+    ln -s "$BATS_TEST_TMPDIR/planted" "$BATS_TEST_TMPDIR/stage/pabs-bundle-test.tar.tmp"
+
+    _mc_agent_bundle MC_ARCHIVES_RSYNCABLE=true
+
+    [ ! -e "$BATS_TEST_TMPDIR/planted" ]
+}
+
+@test "agent: the compressed bundle is never written through a link at its temporary path" {
+    [ "$(id -u)" -eq 0 ] || skip "the agent runs as root"
+    mkdir -p "$BATS_TEST_TMPDIR/stage"
+    ln -s "$BATS_TEST_TMPDIR/planted" "$BATS_TEST_TMPDIR/stage/pabs-bundle-test.tar.zst.tmp"
+
+    _mc_agent_bundle
+
+    [ ! -e "$BATS_TEST_TMPDIR/planted" ]
+}
+
+@test "backup.sh: removes the staging leftovers of a killed run, and nothing else" {
+    make_sandbox
+    mkdir -p "$SB_STAGE/.tmp-2025-01-01_03-00-00/etc" "$SB_STAGE/.offsite-unpack-2025-01-01_03-00-00" \
+             "$SB_STAGE/.restic-probe-2025-01-01_03-00-00" "$SB_STAGE/.restic-cache" "$SB_STAGE/notes"
+    touch "$SB_STAGE/.pabs-agent-notices-2025-01-01_03-00-00"
+
+    run_backup
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$SB_STAGE/.tmp-2025-01-01_03-00-00" ]
+    [ ! -e "$SB_STAGE/.offsite-unpack-2025-01-01_03-00-00" ]
+    [ ! -e "$SB_STAGE/.restic-probe-2025-01-01_03-00-00" ]
+    [ ! -e "$SB_STAGE/.pabs-agent-notices-2025-01-01_03-00-00" ]
+    [ -d "$SB_STAGE/.restic-cache" ]
+    [ -d "$SB_STAGE/notes" ]
+    [[ "$output" == *"Removing staging leftover"* ]]
+}
+
+@test "backup.sh: --dry-run leaves staging leftovers alone" {
+    make_sandbox
+    mkdir -p "$SB_STAGE/.tmp-2025-01-01_03-00-00"
+
+    run_backup --dry-run
+
+    [ -d "$SB_STAGE/.tmp-2025-01-01_03-00-00" ]
+}
+
+@test "offsite restic: a bundle whose files expand past the budget goes offsite packed" {
+    _restic_run
+    local sparse="$BATS_TEST_TMPDIR/sparse"
+    mkdir -p "$sparse"
+    truncate -s 50M "$sparse/hole.img"
+    rm -f "$STAGE_DIR/vm-agents/web/"*.tar.zst
+    tar --sparse -C "$sparse" -cf - . | zstd -q -o "$STAGE_DIR/vm-agents/web/pabs-bundle-web-$DATE.tar.zst"
+    _offsite_unpack_budget() { echo 1000000; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    _restic_cli restore latest --target "$BATS_TEST_TMPDIR/restored" >/dev/null
+    [ -f "$BATS_TEST_TMPDIR/restored/vm-agents/web/pabs-bundle-web-$DATE.tar.zst" ]
+    grep -q "WARN: .*stays packed" "$BATS_TEST_TMPDIR/out"
+}
+
+@test "agent: a file planted at the old temporary path does not stop the bundle" {
+    [ "$(id -u)" -eq 0 ] || skip "the agent runs as root"
+    mkdir -p "$BATS_TEST_TMPDIR/stage"
+    echo planted > "$BATS_TEST_TMPDIR/stage/pabs-bundle-test.tar.zst.tmp"
+
+    _mc_agent_bundle
+
+    [ "$status" -eq 0 ]
+    [ -s "$base/pabs-bundle-test.tar.zst" ]
+    [ "$(cat "$BATS_TEST_TMPDIR/stage/pabs-bundle-test.tar.zst.tmp")" = planted ]
+    [ -z "$(find "$base" -maxdepth 1 -name 'pabs-agent-*')" ]
+}
+
+@test "pabs-status: with the restic engine it reports the snapshots and the last verified upload" {
+    _sandbox_restic
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    run_backup
+    [ "$status" -eq 0 ]
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"Engine: restic"* ]]
+    [[ "$output" == *"1 snapshot(s)"* ]]
+    [[ "$output" == *"Last verified complete upload: 20"* ]]
+    [[ "$output" != *"Retention policy: min="* ]]
+}
+
+@test "pabs-status: with the restic engine it reports a config that cannot upload" {
+    _sandbox_restic
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    sandbox_config 'RCLONE_ENCRYPTION_PASSWORD=""'
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"needs RCLONE_ENCRYPTION_PASSWORD"* ]]
+}
+
+@test "pabs-status: with the restic engine it warns when no verified upload is recorded" {
+    _sandbox_restic
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"No verified complete upload is recorded"* ]]
+    [[ "$output" != *"No such file or directory"* ]]
+}
+
+@test "offsite restic: hard links count once per name in the unpack limit" {
+    _restic_run
+    local links="$BATS_TEST_TMPDIR/links" i
+    mkdir -p "$links"
+    head -c 300000 /dev/urandom > "$links/data"
+    for i in 1 2 3 4 5 6 7 8 9 10; do ln "$links/data" "$links/link$i"; done
+    _restic_bundle_from "$links"
+    _offsite_unpack_budget() { echo 1000000; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    _restic_cli restore latest --target "$BATS_TEST_TMPDIR/restored" >/dev/null
+    [ -f "$BATS_TEST_TMPDIR/restored/vm-agents/web/pabs-bundle-web-$DATE.tar.zst" ]
+}
+
+@test "offsite restic: a bundle with more entries than the budget covers is not unpacked at all" {
+    _restic_run
+    local many="$BATS_TEST_TMPDIR/many" i
+    mkdir -p "$many"
+    for i in $(seq 1 1000); do : > "$many/f$i"; done
+    _restic_bundle_from "$many"
+    _offsite_unpack_budget() { echo 1000000; }
+    tar() {
+        [[ " $* " != *" -xf "* ]] || echo extracted >> "$BATS_TEST_TMPDIR/tar-extracts"
+        command tar "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f tar
+
+    [ ! -e "$BATS_TEST_TMPDIR/tar-extracts" ]
+    grep -q "WARN: .*stays packed" "$BATS_TEST_TMPDIR/out"
+}
+
+@test "_offsite_tree_fits: a size that is no number or too long for the shell does not fit" {
+    _restic_run
+    mkdir -p "$BATS_TEST_TMPDIR/t"
+    _OFFSITE_UNPACK_LEFT=1000000
+
+    du() { printf '99999999999999999999\t%s\n' "${*: -1}"; }
+    run _offsite_tree_fits "$BATS_TEST_TMPDIR/t"
+    [ "$status" -ne 0 ]
+
+    du() { return 1; }
+    run _offsite_tree_fits "$BATS_TEST_TMPDIR/t"
+    [ "$status" -ne 0 ]
+}
+
+@test "agent: a folder planted at the bundle path makes the run fail and gets no file" {
+    [ "$(id -u)" -eq 0 ] || skip "the agent runs as root"
+    mkdir -p "$BATS_TEST_TMPDIR/stage/pabs-bundle-test.tar.zst"
+
+    _mc_agent_bundle
+
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$BATS_TEST_TMPDIR/stage/pabs-bundle-test.tar.zst")" ]
+}
+
+@test "wizard: a new offsite setup uses the restic engine" {
+    WIZ_ANSWERS=$'1\n1' _wizard_offsite same same
+
+    [ "$(_cfg_get OFFSITE_ENGINE)" = "restic" ]
+    [ "$(_cfg_get RCLONE_REMOTE)" = "gdrive:proxmox-backup" ]
+    [ "$(_cfg_get RCLONE_ENCRYPTION_PASSWORD)" = "same" ]
+}
+
+@test "wizard: the archive engine can still be chosen" {
+    WIZ_ANSWERS=$'1\n2' _wizard_offsite same same
+
+    [ "$(_cfg_get OFFSITE_ENGINE)" = "archive" ]
+    [ "$(_cfg_get RCLONE_REMOTE)" = "gdrive:proxmox-backup" ]
+}
+
+@test "wizard: the restic engine without a passphrase leaves offsite disabled" {
+    WIZ_ANSWERS=$'1\n1' _wizard_offsite "" ""
+
+    [ -z "$(_cfg_get RCLONE_REMOTE)" ]
+    [ "$(_cfg_get OFFSITE_ENGINE)" = "archive" ]
+    [[ "$output" == *"needs a passphrase"* ]]
+}
+
+@test "wizard: public-key encryption keeps the archive engine" {
+    CONFIG="$BATS_TEST_TMPDIR/config.sh"
+    cp "$PABS_DIR/config.template.sh" "$CONFIG"
+    printf '\nRCLONE_ENCRYPTION_METHOD="gpg-key"\nRCLONE_ENCRYPTION_RECIPIENT="me@example.org"\n' >> "$CONFIG"
+    source "$PABS_DIR/src/setup/ui.sh"
+    source "$PABS_DIR/src/setup/config_editor.sh"
+    source "$PABS_DIR/src/setup/steps/offsite.sh"
+    JUMP_STEP=""; AUTO_YES=true
+    rclone() { [[ "$1" != listremotes ]] || echo gdrive:; }
+    gpg() { :; }; restic() { :; }
+    _ask_secret() { echo unused; }
+
+    run _step_offsite <<< $'1\n1'
+
+    [ "$(_cfg_get OFFSITE_ENGINE)" = "archive" ]
+    [ "$(_cfg_get RCLONE_REMOTE)" = "gdrive:proxmox-backup" ]
+    [[ "$output" == *"public-key"* ]]
+}
+
+@test "wizard: the dependency step lists restic" {
+    _source_wizard_step deps
+    apt-get() { echo "APT $*"; }
+
+    run _step_deps < /dev/null
+
+    [[ "$output" == *"restic"* ]]
+}
+
+@test "offsite restic: folders that a deep path implies count towards the unpack limit" {
+    _restic_run
+    local deep="$BATS_TEST_TMPDIR/deep" path i
+    path="$deep"
+    for i in $(seq 1 400); do path+="/d"; done
+    mkdir -p "$path"
+    : > "$path/f"
+    rm -f "$STAGE_DIR/vm-agents/web/"*.tar.zst
+    # Only the file is listed, so the 400 folders above it have no entry.
+    tar -C "$deep" -cf - "${path#"$deep"/}/f" | zstd -q -o "$STAGE_DIR/vm-agents/web/pabs-bundle-web-$DATE.tar.zst"
+    _offsite_unpack_budget() { echo 1000000; }
+    tar() {
+        [[ " $* " != *" -xf "* ]] || echo extracted >> "$BATS_TEST_TMPDIR/tar-extracts"
+        command tar "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f tar
+
+    [ ! -e "$BATS_TEST_TMPDIR/tar-extracts" ]
+}
+
+# ---------------------------------------------------------------------------
+# Fault injection: a verified backup exists at every point of a run
+#
+# Each case starts with one good backup on the USB and offsite, runs a second
+# backup that fails or is killed at one step, and then checks that a complete
+# backup still verifies in both places and that the next run works again.
+# ---------------------------------------------------------------------------
+
+# _fault_sandbox: a restic sandbox that already holds one verified backup.
+_fault_sandbox() {
+    _sandbox_restic
+    run_backup
+    [ "$status" -eq 0 ] || { echo "the first run failed: $output"; return 1; }
+    rm -f "$SB_ALERTS"
+    sleep 1.1
+}
+
+# _fault_inject STEP KIND
+# KIND fail: the step fails without doing its work.
+# KIND kill: the step does its work and the run is then killed with SIGKILL.
+# STEP is a function of backup.sh, or rsync, or rename (the final rename on
+# the USB), or rename-bad (the rename of a corrupt backup to <date>.bad), or
+# restic:<subcommand>, or none.
+_fault_inject() {
+    export SB_FAULT_STEP="$1" SB_FAULT_KIND="$2"
+    cat >> "$SB/app/src/helpers/output.sh" <<'INJECT'
+
+_fault_now() { [[ "$SB_FAULT_KIND" != kill ]] || kill -9 $$; return 1; }
+case "${SB_FAULT_STEP:-}" in
+    ""|none) ;;
+    rename-bad)
+        mv() {
+            [[ "$2" != *.bad ]] || return 1
+            command mv "$@"
+        }
+        ;;
+    rename)
+        mv() {
+            if [[ "$1" == *.tmp && "$2" == "$FINAL_DIR" ]]; then
+                [[ "$SB_FAULT_KIND" != kill ]] || command mv "$@"
+                _fault_now; return
+            fi
+            command mv "$@"
+        }
+        ;;
+    restic:*)
+        restic() {
+            if [[ " $* " == *" ${SB_FAULT_STEP#restic:} "* && " $* " != *" --dry-run "* ]]; then
+                [[ "$SB_FAULT_KIND" != kill ]] || command restic "$@"
+                _fault_now; return
+            fi
+            command restic "$@"
+        }
+        ;;
+    *)
+        eval "$(declare -f "$SB_FAULT_STEP" | sed "1s/^$SB_FAULT_STEP /_fault_orig /")"
+        eval "$SB_FAULT_STEP() {
+            [[ \"\$SB_FAULT_KIND\" != kill ]] || _fault_orig \"\$@\"
+            _fault_now
+        }"
+        ;;
+esac
+INJECT
+}
+
+# A complete backup verifies on the USB, and a complete snapshot restores
+# from the remote and matches its checksum list.
+_assert_backup_exists() {
+    local newest
+    newest=$(VM_AGENTS=(); source "$PABS_DIR/src/lib/backups.sh"; newest_complete_backup "$SB_ROOT")
+    [ -n "$newest" ] || { echo "no complete backup on the USB"; return 1; }
+    bash "$SB/app/backup.sh" --verify="$newest" >/dev/null || { echo "USB backup $newest does not verify"; return 1; }
+
+    local id restored="$SB/restored-$RANDOM"
+    _fault_restic check >/dev/null || { echo "restic check failed"; return 1; }
+    id=$(_fault_restic snapshots --tag pabs,complete --json | grep -o '"short_id":"[0-9a-f]*"' | cut -d'"' -f4 | tail -1)
+    [ -n "$id" ] || { echo "no complete offsite snapshot"; return 1; }
+    _fault_restic restore "$id" --target "$restored" >/dev/null || { echo "restore failed"; return 1; }
+    ( cd "$restored" && sha256sum --quiet --check OFFSITE-MANIFEST.sha256 ) || { echo "restored snapshot does not match"; return 1; }
+    rm -rf "$restored"
+}
+
+_fault_restic() {
+    RESTIC_PASSWORD=sandbox-pass RESTIC_CACHE_DIR="$SB/cache" \
+        command restic -r "rclone:$SB/remote/restic" "$@" 2>/dev/null
+}
+
+# _fault_case STEP KIND [ENV=VALUE...]
+_fault_case() {
+    local step="$1" kind="$2" setting
+    shift 2
+    _fault_sandbox
+    for setting in "$@"; do export "${setting?}"; done
+    _fault_inject "$step" "$kind"
+
+    run_backup
+    echo "faulted run: status $status"
+    echo "$output" | tail -15
+
+    # A run that fails without being killed says so.
+    if [[ "$kind" == fail && "$status" -ne 0 ]]; then
+        [ -s "$SB_ALERTS" ] || { echo "the failed run sent no alert"; return 1; }
+    fi
+    _assert_backup_exists
+
+    # The next normal run works again and leaves nothing behind.
+    for setting in "$@"; do unset "${setting%%=*}"; done
+    export SB_FAULT_STEP=""
+    sleep 1.1
+    run_backup
+    echo "next run: status $status"
+    echo "$output" | tail -15
+    [ "$status" -eq 0 ]
+    _assert_backup_exists
+    [ -z "$(find "$SB_STAGE" -maxdepth 1 \( -name '.tmp-*' -o -name '.offsite-unpack-*' -o -name '.restic-probe-*' \))" ]
+    [ -z "$(find "$SB_ROOT" -maxdepth 1 -name '*.tmp')" ]
+}
+
+@test "fault: the agent section fails"            { _fault_case section_vm_agents fail; }
+@test "fault: killed after the agent section"     { _fault_case section_vm_agents kill; }
+@test "fault: the manifest step fails"            { _fault_case generate_and_verify_manifest fail; }
+@test "fault: killed after the manifest step"     { _fault_case generate_and_verify_manifest kill; }
+@test "fault: the USB space step fails"           { _fault_case ensure_usb_space fail; }
+@test "fault: killed after the USB space step"    { _fault_case ensure_usb_space kill; }
+@test "fault: the copy to the USB fails"          { _fault_case rsync fail; }
+@test "fault: killed after the copy to the USB"   { _fault_case rsync kill; }
+@test "fault: the final rename fails"             { _fault_case rename fail; }
+@test "fault: killed after the final rename"      { _fault_case rename kill; }
+@test "fault: writing the restore script fails"   { _fault_case generate_restore_script fail; }
+@test "fault: killed after the restore script"    { _fault_case generate_restore_script kill; }
+@test "fault: writing the recovery playbook fails" { _fault_case generate_dr_playbook fail; }
+@test "fault: extending the manifest fails"       { _fault_case extend_manifest_on_usb fail; }
+@test "fault: killed after extending the manifest" { _fault_case extend_manifest_on_usb kill; }
+@test "fault: the copy on the USB is corrupt"     { _fault_case none fail SB_CORRUPT=1; }
+@test "fault: killed after the USB check"         { _fault_case verify_manifest_on_usb kill; }
+@test "fault: a corrupt copy cannot be renamed to .bad" { _fault_case rename-bad fail SB_CORRUPT=1; }
+@test "fault: killed after a bad backup is set aside" { _fault_case set_aside_bad_backup kill SB_CORRUPT=1; }
+@test "fault: preparing the offsite tree fails"   { _fault_case offsite_build_tree fail; }
+@test "fault: killed after the offsite tree is ready" { _fault_case offsite_build_tree kill; }
+@test "fault: the offsite upload fails"           { _fault_case restic:backup fail; }
+@test "fault: killed after the offsite upload"    { _fault_case restic:backup kill; }
+@test "fault: the offsite check fails"            { _fault_case restic:check fail; }
+@test "fault: killed after the offsite check"     { _fault_case restic:check kill; }
+@test "fault: removing older snapshots fails"     { _fault_case restic:forget fail; }
+@test "fault: killed after older snapshots are removed" { _fault_case restic:forget kill; }
+@test "fault: the rotation on the USB fails"      { _fault_case rotate_old_backups fail; }
+@test "fault: killed after the rotation on the USB" { _fault_case rotate_old_backups kill; }
+@test "fault: writing the run summary fails"      { _fault_case write_run_summary fail; }
+@test "fault: the USB drive is read-only at the copy" { _fault_case rsync fail SB_USB_FREE_KB=1; }
+
+@test "_offsite_inodes_free: keeps a reserve and tells a full inode table from none" {
+    _restic_run
+    df() { printf 'Filesystem Inodes IUsed IFree IUse%% Mounted\nfake %s 1 %s 1%% /\n' "$INODES_TOTAL" "$INODES_FREE"; }
+
+    INODES_TOTAL=5000000 INODES_FREE=4000000
+    run _offsite_inodes_free 1000
+    [ "$status" -eq 0 ]
+
+    INODES_TOTAL=5000000 INODES_FREE=10500
+    run _offsite_inodes_free 1000
+    [ "$status" -ne 0 ]
+
+    INODES_TOTAL=5000000 INODES_FREE=0
+    run _offsite_inodes_free 1
+    [ "$status" -ne 0 ]
+
+    INODES_TOTAL=0 INODES_FREE=0
+    run _offsite_inodes_free 1000
+    [ "$status" -eq 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# Offsite restore check
+# ---------------------------------------------------------------------------
+
+@test "backup.sh --verify-offsite: restores the newest complete snapshot and confirms it" {
+    _sandbox_restic
+    run_backup
+    [ "$status" -eq 0 ]
+    rm -f "$SB_ALERTS"
+
+    run_backup --verify-offsite
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Offsite restore check passed"* ]]
+    [ ! -e "$SB_ALERTS" ]
+    [ -z "$(find "$SB_STAGE" -maxdepth 1 -name '.offsite-verify-*')" ]
+    grep -q '^20' "$SB_ROOT/.offsite-last-restore-check"
+}
+
+@test "backup.sh --verify-offsite: a damaged repository fails the check and alerts" {
+    _sandbox_restic
+    run_backup
+    [ "$status" -eq 0 ]
+    rm -f "$SB_ALERTS"
+    local pack
+    for pack in $(find "$SB/remote/restic/data" -type f); do
+        printf 'damage' | dd of="$pack" bs=1 seek=40 conv=notrunc 2>/dev/null
+    done
+    rm -rf "$SB_STAGE/.restic-cache"
+
+    run_backup --verify-offsite
+
+    [ "$status" -eq 1 ]
+    grep -q "OFFSITE RESTORE CHECK FAILED" "$SB_ALERTS"
+    [ -z "$(find "$SB_STAGE" -maxdepth 1 -name '.offsite-verify-*')" ]
+    [ ! -e "$SB_ROOT/.offsite-last-restore-check" ]
+}
+
+@test "backup.sh --verify-offsite: without a complete snapshot it fails and alerts" {
+    _sandbox_restic
+
+    run_backup --verify-offsite
+
+    [ "$status" -eq 1 ]
+    grep -q "OFFSITE RESTORE CHECK FAILED" "$SB_ALERTS"
+}
+
+@test "backup.sh --verify-offsite: says that it needs the restic engine" {
+    make_sandbox
+
+    run_backup --verify-offsite
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"needs OFFSITE_ENGINE=restic"* ]]
+}
+
+@test "offsite restic: each run reads back a share of the uploaded data" {
+    _restic_run
+    OFFSITE_CHECK_DATA_PERCENT=5
+    restic() {
+        [[ " $* " != *" check "* ]] || echo "$*" >> "$BATS_TEST_TMPDIR/checks"
+        command restic "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f restic
+
+    grep -q -- "--read-data-subset 5%" "$BATS_TEST_TMPDIR/checks"
+}
+
+@test "offsite restic: OFFSITE_CHECK_DATA_PERCENT=0 checks the structure only" {
+    _restic_run
+    OFFSITE_CHECK_DATA_PERCENT=0
+    restic() {
+        [[ " $* " != *" check "* ]] || echo "$*" >> "$BATS_TEST_TMPDIR/checks"
+        command restic "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f restic
+
+    ! grep -q -- "--read-data-subset" "$BATS_TEST_TMPDIR/checks"
+}
+
+@test "validate_config: rejects an OFFSITE_CHECK_DATA_PERCENT above 100" {
+    _source_validate
+    OFFSITE_CHECK_DATA_PERCENT=250
+
+    run validate_config
+
+    [[ "$output" == *"OFFSITE_CHECK_DATA_PERCENT"* ]]
+}
+
+@test "wizard: the cron step schedules the monthly offsite restore check for the restic engine" {
+    _source_wizard_step cron
+    _cfg_set OFFSITE_ENGINE restic
+    _cfg_set RCLONE_REMOTE gdrive:x
+    BACKUP_SCRIPT=/opt/pabs/backup.sh
+    STATUS_SCRIPT=/opt/pabs/pabs-status.sh
+    CRONTAB="$BATS_TEST_TMPDIR/crontab"
+    : > "$CRONTAB"
+    crontab() {
+        if [[ "$1" == -l ]]; then cat "$CRONTAB"; return; fi
+        local content
+        content=$(cat)
+        printf '%s\n' "$content" > "$CRONTAB"
+    }
+
+    run _step_cron <<< "1"
+
+    grep -qF "bash /opt/pabs/backup.sh --verify-offsite" "$CRONTAB"
+    [ "$(grep -c "backup.sh" "$CRONTAB")" -eq 2 ]
+}
+
+@test "wizard: the cron step adds no restore check for the archive engine" {
+    _wizard_cron 1
+
+    ! grep -qF -- "--verify-offsite" "$CRONTAB"
+}
+
+@test "recovery playbook: with the restic engine it gives the restic restore commands" {
+    stub_logger
+    SCRIPT_VERSION=test; FINAL_DIR="$BATS_TEST_TMPDIR/backup"
+    RCLONE_REMOTE="gdrive:proxmox-backup"; OFFSITE_ENGINE=restic; RCLONE_ENCRYPTION_PASSWORD=secret-pass
+    mkdir -p "$FINAL_DIR"
+    source "$PABS_DIR/src/lib/offsite.sh"
+    source "$PABS_DIR/src/helpers/output.sh"
+
+    generate_dr_playbook
+
+    local doc="$FINAL_DIR/DISASTER-RECOVERY.md"
+    grep -qF 'restic -r "rclone:gdrive:proxmox-backup/restic" restore latest --tag complete' "$doc"
+    grep -qF 'sha256sum --quiet --check OFFSITE-MANIFEST.sha256' "$doc"
+    grep -qF 'apt install rclone restic' "$doc"
+    ! grep -qF 'gpg -d' "$doc"
+    ! grep -qF 'secret-pass' "$doc"
+}
+
+# ---------------------------------------------------------------------------
+# Status overview: what is backed up, how, why, where, and what is not
+# ---------------------------------------------------------------------------
+
+@test "backup.sh: the run summary lists what was not backed up, as valid JSON" {
+    make_sandbox
+    printf '\nsection_cron_jobs() { RUN_NOTICES+=('"'"'volume "x" at C:\\data NOT backed up'"'"'); }\n' >> "$SB/app/src/lib/sections.sh"
+
+    run_backup
+
+    local summary
+    summary=$(echo "$SB_ROOT"/20*/RUN-SUMMARY.json)
+    grep -q '"notices": \[' "$summary"
+    grep -qF 'volume \"x\" at C:\\data NOT backed up' "$summary"
+    if command -v python3 >/dev/null 2>&1; then
+        [ "$(command python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["notices"][0])' "$summary")" = 'volume "x" at C:\data NOT backed up' ]
+    fi
+}
+
+# A sandbox with one agent and one finished run. $1 is the type the agent
+# reports, empty for an agent that does not answer.
+_overview_sandbox() {
+    make_sandbox
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    sandbox_config 'VM_AGENTS=("web 10.0.0.1 root /opt/agent.sh")'
+    export SB_AGENT_TYPE="$1"
+    ssh() {
+        [[ -n "$SB_AGENT_TYPE" ]] || return 255
+        [[ "$*" != *"--type"* ]] || echo "$SB_AGENT_TYPE"
+    }
+    export -f ssh
+}
+
+@test "pabs-status: the overview says what an agent backs up and why" {
+    _overview_sandbox docker
+    run_backup
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"What Is Backed Up"* ]]
+    [[ "$output" == *"[web] docker: compose files"* ]]
+    [[ "$output" == *"why:"* ]]
+    [[ "$output" == *"/etc/pve"* ]]
+}
+
+@test "pabs-status: the overview names what is not backed up" {
+    _overview_sandbox docker
+    printf '\nsection_cron_jobs() { RUN_NOTICES+=("volume x NOT backed up"); }\n' >> "$SB/app/src/lib/sections.sh"
+    run_backup
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"NOT backed up"*"Virtual disks"* ]]
+    [[ "$output" == *"Last run: volume x NOT backed up"* ]]
+}
+
+@test "pabs-status: the overview reports an agent without data in the newest backup" {
+    _overview_sandbox docker
+    export SB_FAIL_AGENTS=web
+    run_backup
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"[web] has no data in the newest backup"* ]]
+}
+
+@test "pabs-status: the overview says where the copies are" {
+    _overview_sandbox docker
+    run_backup
+    local newest
+    newest=$(basename "$(ls -d "$SB_ROOT"/20*/)")
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"Where the copies are"* ]]
+    [[ "$output" == *"USB drive: newest complete backup $newest"* ]]
+    [[ "$output" == *"Offsite: not configured"* ]]
+}
+
+@test "pabs-status: the overview copes with an agent that does not tell its type" {
+    _overview_sandbox ""
+    run_backup
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"[web] type not known"* ]]
+}
+
+@test "pabs-status: the overview says so when no complete backup exists" {
+    _overview_sandbox docker
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"USB drive: no complete backup exists"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# One-time setup: nothing is left for the user to do by hand
+# ---------------------------------------------------------------------------
+
+# The run step with a backup script that records how it was called.
+# $1: exit status of a backup, $2: exit status of --verify, $3: typed choice.
+_wizard_first_run() {
+    _source_wizard_step run
+    BOLD=""; GREEN=""; RESET=""
+    BACKUP_SCRIPT="$BATS_TEST_TMPDIR/backup.sh" STATUS_SCRIPT="$BATS_TEST_TMPDIR/status.sh"
+    cat > "$BACKUP_SCRIPT" <<SCRIPT
+echo "\$*" >> "$BATS_TEST_TMPDIR/backup-calls"
+case "\$*" in *--verify*) exit $2 ;; esac
+exit $1
+SCRIPT
+    echo "exit 0" > "$STATUS_SCRIPT"
+    # A typed choice is read only without --yes.
+    [[ -z "${3:-}" ]] || AUTO_YES=false
+    run _step_run <<< "${3:-}"
+}
+
+@test "wizard: the first backup is verified right after it ran" {
+    _wizard_first_run 0 0
+
+    grep -qx -- "--verify" "$BATS_TEST_TMPDIR/backup-calls"
+    [[ "$output" == *"The first backup is verified"* ]]
+}
+
+@test "wizard: a first backup that does not verify is reported as an error" {
+    _wizard_first_run 0 1
+
+    [[ "$output" == *"could NOT be verified"* ]]
+    [[ "$output" != *"The first backup is verified"* ]]
+}
+
+@test "wizard: a failed first backup is not verified" {
+    _wizard_first_run 1 0
+
+    ! grep -qx -- "--verify" "$BATS_TEST_TMPDIR/backup-calls"
+}
+
+@test "wizard: skipping the first backup says that no backup exists yet" {
+    _wizard_first_run 0 0 3
+
+    [[ "$output" == *"No backup exists yet"* ]]
+    [ ! -e "$BATS_TEST_TMPDIR/backup-calls" ]
+}
+
+@test "update: the step works under an older setup.sh and schedules the missed-run check" {
+    command -v python3 >/dev/null 2>&1 || skip "needs python3"
+    CONFIG="$BATS_TEST_TMPDIR/config.sh"
+    cp "$PABS_DIR/config.template.sh" "$CONFIG"
+    # What a setup.sh from before 3.7 loaded before it called _step_update.
+    source "$PABS_DIR/src/setup/ui.sh"
+    source "$PABS_DIR/src/setup/config_editor.sh"
+    source "$PABS_DIR/src/setup/steps/update.sh"
+    JUMP_STEP=""; AUTO_YES=true
+    BACKUP_SCRIPT=/opt/pabs/backup.sh
+    STATUS_SCRIPT=/opt/pabs/pabs-status.sh
+    CRONTAB="$BATS_TEST_TMPDIR/crontab"
+    echo "0 3 * * 0  bash /opt/pabs/backup.sh >> /var/log/pabs-cron.log 2>&1" > "$CRONTAB"
+    crontab() {
+        if [[ "$1" == -l ]]; then cat "$CRONTAB"; return; fi
+        local content
+        content=$(cat)
+        printf '%s\n' "$content" > "$CRONTAB"
+    }
+
+    run _step_update
+
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"command not found"* ]]
+    grep -qF "bash /opt/pabs/pabs-status.sh --alert-if-stale" "$CRONTAB"
+    grep -qF "0 3 * * 0  bash /opt/pabs/backup.sh" "$CRONTAB"
+}
+
+@test "update: no schedule is added on a host that has no backup schedule" {
+    command -v python3 >/dev/null 2>&1 || skip "needs python3"
+    CONFIG="$BATS_TEST_TMPDIR/config.sh"
+    cp "$PABS_DIR/config.template.sh" "$CONFIG"
+    source "$PABS_DIR/src/setup/ui.sh"
+    source "$PABS_DIR/src/setup/config_editor.sh"
+    source "$PABS_DIR/src/setup/steps/update.sh"
+    JUMP_STEP=""; AUTO_YES=true
+    BACKUP_SCRIPT=/opt/pabs/backup.sh
+    STATUS_SCRIPT=/opt/pabs/pabs-status.sh
+    CRONTAB="$BATS_TEST_TMPDIR/crontab"
+    : > "$CRONTAB"
+    crontab() { if [[ "$1" == -l ]]; then cat "$CRONTAB"; else cat > /dev/null; echo changed >> "$BATS_TEST_TMPDIR/crontab-writes"; fi; }
+
+    run _step_update
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$BATS_TEST_TMPDIR/crontab-writes" ]
 }

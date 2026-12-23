@@ -57,3 +57,51 @@ list_interrupted_transfers() { _list_dated_dirs "$1" ".tmp"; }
 
 # Prints the backups set aside after they failed verification on the USB.
 list_bad_backups() { _list_dated_dirs "$1" ".bad"; }
+
+# Whole days since the time in a backup name (YYYY-MM-DD_HH-MM-SS, with or
+# without a suffix). Prints nothing for a name that holds no such time.
+backup_age_days() {
+    local name="${1##*/}" epoch
+    epoch=$(date -d "${name:0:10} ${name:11:2}:${name:14:2}:${name:17:2}" +%s 2>/dev/null) || return 0
+    local seconds=$(( $(date +%s) - epoch ))
+    # Bash division rounds toward zero, which would turn a date up to a day
+    # ahead into age 0.
+    if (( seconds < 0 )); then echo -1; else echo $(( seconds / 86400 )); fi
+}
+
+# stale_backup_problems MAX_DAYS
+# Prints one line for each reason why no recent complete backup exists, on the
+# USB drive and, with a remote configured, offsite.
+stale_backup_problems() {
+    local max="$1" newest age name
+
+    if ! mountpoint -q "$USB_MOUNT" 2>/dev/null; then
+        echo "The backup drive is not mounted at $USB_MOUNT"
+        return 0
+    fi
+
+    newest=$(newest_complete_backup "$BACKUP_ROOT")
+    if [[ -z "$newest" ]]; then
+        echo "No complete backup exists in $BACKUP_ROOT"
+    else
+        age=$(backup_age_days "$newest")
+        if [[ -z "$age" || $age -lt 0 ]]; then
+            echo "The date of the newest complete backup (${newest##*/}) cannot be trusted"
+        elif [[ $age -gt $max ]]; then
+            echo "The newest complete backup (${newest##*/}) is $age days old, the limit is $max"
+        fi
+    fi
+
+    [[ -n "${RCLONE_REMOTE:-}" ]] || return 0
+    if [[ ! -s "$BACKUP_ROOT/.offsite-last-complete" ]]; then
+        echo "No complete offsite copy is recorded for $RCLONE_REMOTE"
+        return 0
+    fi
+    name=$(< "$BACKUP_ROOT/.offsite-last-complete")
+    age=$(backup_age_days "$name")
+    if [[ -z "$age" || $age -lt 0 ]]; then
+        echo "The date of the newest complete offsite copy (${name:0:60}) cannot be trusted"
+    elif [[ $age -gt $max ]]; then
+        echo "The newest complete offsite copy ($name) is $age days old, the limit is $max"
+    fi
+}

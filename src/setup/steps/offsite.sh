@@ -75,7 +75,99 @@ _offsite_configure_retention() {
 }
 
 # ---------------------------------------------------------------------------
-# Encryption setup
+# Engine selection: prints restic or archive
+# ---------------------------------------------------------------------------
+
+_offsite_select_engine() {
+    if [[ "$(_cfg_get "RCLONE_ENCRYPTION_METHOD")" == "gpg-key" ]]; then
+        _info "Encryption is set to public-key (gpg-key), which only the archive engine supports." >&2
+        echo archive
+        return
+    fi
+
+    _info "restic uploads only the data that changed since the last run, and removes" >&2
+    _info "older data only after the new upload is verified. It always encrypts." >&2
+    _info "archive uploads one full archive on every run." >&2
+    local choice
+    choice=$(_ask_choice "How to upload" "1" \
+        "restic   (recommended): only changed data" \
+        "archive  : one full archive per run")
+    if [[ "$choice" == "2" ]]; then
+        echo archive
+        return
+    fi
+
+    if ! command -v restic &>/dev/null; then
+        _warn "restic is not installed (required for the restic engine)." >&2
+        if _ask_yn "Install restic now?"; then
+            apt-get install -y restic >&2 || true
+        fi
+        if ! command -v restic &>/dev/null; then
+            _warn "restic is missing, so the archive engine is used." >&2
+            echo archive
+            return
+        fi
+    fi
+    echo restic
+}
+
+# Retention for the restic engine: the number of snapshots to keep.
+_offsite_configure_snapshots() {
+    local default_keep="$1" keep
+
+    _step "Offsite retention"
+    _info "How many backups to keep in the restic repository. An older one is removed"
+    _info "only after a newer one is uploaded and verified. Each extra one needs room"
+    _info "for the data that changed, not for a full copy."
+    keep=$(_ask "Backups to keep offsite" "$default_keep")
+    if _cfg_set_raw "RCLONE_KEEP_MAX" "$keep"; then
+        _ok "Keeping $keep backup(s) offsite"
+    else
+        _err "RCLONE_KEEP_MAX was NOT saved. Check it in $CONFIG."
+    fi
+}
+
+# Passphrase for the restic engine, which cannot work without one.
+# Returns 0 when a passphrase is in place, else 1.
+_offsite_configure_restic_passphrase() {
+    _step "Encryption"
+    _info "restic encrypts everything it uploads with a passphrase."
+    _info "To restore you need this passphrase. Without it the offsite data is lost."
+    echo ""
+
+    if [[ -n "$(_cfg_get "RCLONE_ENCRYPTION_PASSWORD")" ]]; then
+        _ok "A passphrase is already configured"
+        _info "Changing it later needs 'restic key passwd' on the existing repository."
+        return 0
+    fi
+
+    local pw pw2
+    pw=$(_ask_secret "Encryption passphrase")
+    if [[ -z "$pw" ]]; then
+        _err "The restic engine needs a passphrase. Offsite was NOT configured."
+        return 1
+    fi
+    pw2=$(_ask_secret "Confirm passphrase")
+    if [[ "$pw" != "$pw2" ]]; then
+        _err "Passphrases do not match — encryption NOT saved"
+        _info "Re-run: bash setup.sh --step offsite"
+        return 1
+    fi
+    if ! _cfg_set "RCLONE_ENCRYPTION_PASSWORD" "$pw"; then
+        _err "Encryption passphrase was NOT saved. Edit RCLONE_ENCRYPTION_PASSWORD in $CONFIG by hand."
+        return 1
+    fi
+    _ok "Encryption passphrase saved"
+
+    echo ""
+    _warn "IMPORTANT: your passphrase is stored in config.sh on this host."
+    _warn "It is automatically REDACTED from the copy written to USB."
+    _warn "Back it up in a password manager NOW — without it, offsite data is unrecoverable."
+    _pause "Press Enter to confirm you have saved the passphrase"
+}
+
+# ---------------------------------------------------------------------------
+# Encryption setup for the archive engine
 # Returns 0 when encryption is in place or was declined on purpose, else 1.
 # ---------------------------------------------------------------------------
 
@@ -161,7 +253,6 @@ _step_offsite() {
     _info "  Copy 2  — USB stick (primary restore target)"
     _info "  Copy 3  — cloud or remote server via rclone  ← this step"
     _info ""
-    _info "Each backup run uploads one .tar.zst archive (optionally GPG-encrypted)."
     echo ""
 
     local current_remote
@@ -227,6 +318,11 @@ _step_offsite() {
         fi
     fi
 
+    # --- Engine ---
+    _step "Upload method"
+    local engine
+    engine=$(_offsite_select_engine)
+
     # --- Bandwidth ---
     _step "Bandwidth limiting"
     _info "Capping upload speed prevents PABS from saturating your internet connection."
@@ -253,16 +349,30 @@ _step_offsite() {
         gdrive)   provider_num=1 ;;
         onedrive) provider_num=2 ;;
     esac
-    _offsite_configure_retention "$provider_num"
+    local encryption_ok=true
+    if [[ "$engine" == "restic" ]]; then
+        local keep_default=2
+        [[ "$provider_num" != 2 ]] || keep_default=1
+        _offsite_configure_snapshots "$keep_default"
+        _offsite_configure_restic_passphrase || encryption_ok=false
+    else
+        _offsite_configure_retention "$provider_num"
+        _offsite_configure_encryption || encryption_ok=false
+    fi
 
     # --- Encryption ---
-    # The remote is saved last: stopping before this point must not leave uploads
-    # switched on without the encryption.
-    if ! _offsite_configure_encryption; then
+    # The engine and the remote are saved last: stopping before this point must
+    # not leave uploads switched on without the encryption.
+    if ! $encryption_ok; then
         _warn "RCLONE_REMOTE was not changed (current: ${current_remote:-offsite disabled})."
         _info "Re-run: bash setup.sh --step offsite"
         return
     fi
+    if ! _cfg_set "OFFSITE_ENGINE" "$engine"; then
+        _err "OFFSITE_ENGINE was NOT saved. Edit it in $CONFIG by hand."
+        return
+    fi
+    _ok "Upload method: $engine"
     if _cfg_set "RCLONE_REMOTE" "$remote_full"; then
         _ok "RCLONE_REMOTE set to $remote_full"
     else

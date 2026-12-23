@@ -45,6 +45,7 @@ backup.sh
 ├── restrict_backup_root       chmod 700 BACKUP_ROOT
 ├── acquire_lock               flock on LOCK_FILE; a second run is rejected with an alert
 ├── remove_interrupted_transfers   leftover <date>.tmp directories
+├── remove_staging_leftovers   staged trees and scratch folders of a killed run
 ├── check_local_stage_space    estimate + 20% margin; stops if too low
 ├── check_usb_space            same estimate; warns only
 ├── usb_health_quick_probe     ro-remount, dmesg, ext superblock; warns, never aborts
@@ -66,12 +67,15 @@ backup.sh
 ├── generate_restore_script, generate_readme, generate_dr_playbook
 ├── extend_manifest_on_usb
 ├── verify_manifest_on_usb     on failure: rename to <date>.bad, no upload, no rotation, exit 1
-├── offsite_sync               if configured
+├── offsite_sync               if configured; archive or restic engine
 ├── rotate_old_backups
 │
 ├── release_lock
+├── phase_table, write_run_summary   seconds per phase, to the log and RUN-SUMMARY.json
 └── dispatch_alert             SUCCESS, or the error count (exit 1)
 ```
+
+`RUN-SUMMARY.json` in the backup directory holds the result, the warning and error counts, and the seconds each phase took: `sections`, `agents`, `manifest`, `usb_transfer`, `usb_verify`, `offsite`, `rotation`. It is written after the manifest, so the manifest does not list it.
 
 `--dry-run` writes nothing and sends nothing. It runs the checks, logs what each section would do, and connects to every agent host over SSH.
 
@@ -211,6 +215,18 @@ Generic catch-all: any variable whose name contains `Password`, `Passphrase`, `S
 Redaction uses `sed` and writes a redacted copy into the staging directory.
 
 ---
+
+## Offsite engines
+
+`offsite_sync` (lib/offsite.sh) runs the engine that `OFFSITE_ENGINE` names.
+
+The **restic** engine (lib/offsite_restic.sh) uploads the staged tree, which therefore stays in `LOCAL_STAGE_BASE` until the offsite step is over. `offsite_build_tree` unpacks each `.tar.zst` agent bundle, copies in the files that were generated on the USB, and writes `OFFSITE-MANIFEST.sha256`. A bundle comes from a guest and is not trusted: it is unpacked in a scratch folder, its size and its number of files are measured against the free staging space first, and an inner archive is moved in only where nothing sits at its place. A bundle that fails any of this goes offsite as the packed file.
+
+The order is: check the room, upload, `restic check`, record the snapshot, then `restic forget --prune`. Nothing is removed before the new snapshot passed the check, with one exception that the user has to switch on, `OFFSITE_RESET_WHEN_FULL`.
+
+`backup.sh --verify-offsite` restores the newest complete snapshot into `LOCAL_STAGE_BASE` and checks it against `OFFSITE-MANIFEST.sha256`.
+
+The **archive** engine is described next.
 
 ## Offsite encryption
 

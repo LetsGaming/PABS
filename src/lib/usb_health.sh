@@ -264,17 +264,8 @@ _usb_backup_age_check() {
 
     local backup_name age_days
     backup_name=$(basename "$latest")
-
-    # Parse date from directory name format: YYYY-MM-DD_HH-MM-SS
-    local backup_epoch now_epoch
-    backup_epoch=$(date -d "${backup_name:0:10} ${backup_name:11:2}:${backup_name:14:2}:${backup_name:17:2}" +%s 2>/dev/null || echo 0)
-    now_epoch=$(date +%s)
-
-    if [[ "$backup_epoch" -eq 0 ]]; then
-        return 0  # Can't parse the date — skip silently
-    fi
-
-    age_days=$(( (now_epoch - backup_epoch) / 86400 ))
+    age_days=$(backup_age_days "$backup_name")
+    [[ -n "$age_days" ]] || return 0
 
     if [[ $age_days -le 7 ]]; then
         _ok "Last backup: ${age_days} day(s) ago ($backup_name)"

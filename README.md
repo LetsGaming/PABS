@@ -25,7 +25,7 @@ Power-loss safe. Atomic commit. One config file. Self-contained restore script i
 
 - Proxmox VE 7.x – 9.x
 - Root access
-- On the host: `blkid`, `findmnt`, `lsblk`, `mountpoint`, `rsync`, `tar`, `sha256sum`, `flock`. `zstd` and `rclone` for offsite sync, `gpg` for offsite encryption
+- On the host: `blkid`, `findmnt`, `lsblk`, `mountpoint`, `rsync`, `tar`, `sha256sum`, `flock`. `zstd` and `rclone` for offsite sync, plus `restic` for the restic offsite engine or `gpg` to encrypt offsite archives
 - On each guest with an agent: SSH access as root
 - A USB stick formatted as ext4 (the setup wizard can format it)
 - Internet access during initial setup only
@@ -83,7 +83,7 @@ All data stages on the host SSD first, is SHA256-verified, then goes to USB unde
 | Dual verification | SHA256 manifest checked on SSD before transfer, re-checked on USB after. A backup that fails on USB is set aside as `<date>.bad` |
 | Space recovery | If the staged backup does not fit, removes `.bad` backups, then the oldest backup. Never the last one or the newest complete one |
 | Rotation | Keeps `KEEP_BACKUPS` backups, plus the newest complete one if it is older than those |
-| Offsite sync | AES-256 via GPG (symmetric passphrase or public key). A failure leaves the USB backup intact. Never uploads in the clear when encryption is configured |
+| Offsite sync | Two engines. `restic` uploads only changed data, always encrypted, and removes older data only after the new upload is checked. `archive` uploads one full archive, with AES-256 via GPG (passphrase or public key). A failure leaves the USB backup intact. Never uploads in the clear when encryption is configured |
 
 ---
 
@@ -113,6 +113,8 @@ VM disk images are not backed up. Agent bundles contain application state. Rebui
 ```
 
 Reports USB mount state, drive health (kernel I/O errors, filesystem error counters, SMART), latest backup integrity, VM agent reachability, and offsite status.
+
+A backup that does not run sends no failure alert. The setup wizard therefore schedules `pabs-status.sh --alert-if-stale` once a day. It alerts when no recent complete backup exists, on the USB drive or offsite.
 
 Exit codes: `0` OK · `1` error · `2` warning.
 

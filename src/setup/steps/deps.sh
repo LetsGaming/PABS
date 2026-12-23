@@ -26,6 +26,13 @@ _step_deps() {
         optional_missing+=("rclone")
     fi
 
+    if command -v restic &>/dev/null; then
+        _ok "restic (offsite sync that uploads only changed data)"
+    else
+        _warn "restic — not installed (needed for the restic offsite engine)"
+        optional_missing+=("restic")
+    fi
+
     if command -v gpg &>/dev/null; then
         _ok "gpg (offsite encryption)"
     else
@@ -61,6 +68,13 @@ _step_deps() {
                 apt-get install -y rclone
                 _ok "rclone installed"
                 optional_missing=("${optional_missing[@]/rclone}")
+            fi
+        fi
+
+        if [[ " ${optional_missing[*]} " == *" restic "* ]]; then
+            if _ask_yn "Install restic? (offsite sync that uploads only changed data)" "n"; then
+                apt-get install -y restic
+                _ok "restic installed"
             fi
         fi
 

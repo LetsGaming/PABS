@@ -12,6 +12,8 @@
 #
 # Usage:
 #   ./pabs-status.sh
+#   ./pabs-status.sh --alert-if-stale   : only checks that a recent complete
+#                                         backup exists, and alerts if not
 #
 # Exit codes: 0 = OK, 1 = error, 2 = warning
 # =============================================================================
@@ -26,12 +28,17 @@ source "$PABS_DIR/src/lib/env.sh"
 normalize_path
 
 JSON_MODE=false
+STALE_MODE=false
 for arg in "$@"; do
     case "$arg" in
         --json) JSON_MODE=true ;;
+        --alert-if-stale) STALE_MODE=true ;;
         --help|-h)
-            echo "Usage: $0 [--json]"
+            echo "Usage: $0 [--json | --alert-if-stale]"
             echo "  Checks PABS health without running a backup."
+            echo "  --alert-if-stale  Check only that a complete backup newer than"
+            echo "          BACKUP_MAX_AGE_DAYS exists (USB, and offsite if configured)."
+            echo "          Sends an alert and exits 1 if not. Meant for a daily cron job."
             echo "  --json  Emit machine-readable output (one JSON object per check,"
             echo "          plus a final summary object). Suitable for monitoring."
             echo "  Exit: 0=OK  1=error  2=warning"
@@ -47,6 +54,22 @@ source "$PABS_DIR/src/lib/offsite.sh"
 source "$PABS_DIR/src/lib/usb_health.sh"
 source "$PABS_DIR/src/lib/host_health.sh"
 
+if [[ "$STALE_MODE" == "true" ]]; then
+    mapfile -t stale_problems < <(stale_backup_problems "${BACKUP_MAX_AGE_DAYS:-8}")
+    if [[ ${#stale_problems[@]} -eq 0 ]]; then
+        echo "A recent complete backup exists."
+        exit 0
+    fi
+    printf '%s\n' "${stale_problems[@]}"
+    SCRIPT_VERSION="$PABS_VERSION"
+    WARNINGS=0; ERRORS=0
+    source "$PABS_DIR/src/lib/core.sh"
+    trap - ERR EXIT INT TERM
+    stale_text=$(printf '%s. ' "${stale_problems[@]}")
+    dispatch_alert "NO RECENT BACKUP: ${stale_text% }"
+    exit 1
+fi
+
 PASS="✓"; FAIL="✗"; WARN="⚠"
 OVERALL=0  # 0=OK, 1=error, 2=warning
 
@@ -61,6 +84,7 @@ _record() {
 # stdout stays a clean JSON stream that a collector can parse.
 _say() { if [[ "$JSON_MODE" == "true" ]]; then echo "$@" >&2; else echo "$@"; fi; }
 
+_note() { _say "     $*"; _record info "$*"; }
 _ok()   { _say "  $PASS  $*"; _record ok   "$*"; }
 _warn() { _say "  $WARN  $*"; _record warn "$*"; [[ $OVERALL -ne 0 ]] || OVERALL=2; }
 _fail() { _say "  $FAIL  $*"; _record fail "$*"; OVERALL=1; }
@@ -165,6 +189,27 @@ fi
 echo ""
 echo "--- VM Agent Connectivity ---"
 
+# What each agent type packs, and why that is enough. Filled per label below.
+declare -A AGENT_TYPE=()
+_agent_what() {
+    case "$1" in
+        docker)    echo "docker: compose files, .env files, named volumes, Docker daemon config" ;;
+        haos)      echo "haos: a full Home Assistant backup (config, add-ons, database)" ;;
+        minecraft) echo "minecraft: the world archives that minecraft-server-setup makes" ;;
+        generic)   echo "generic: /etc, cron jobs, /usr/local/bin, /root/scripts, package list" ;;
+        *)         echo "type not known (the agent did not answer)" ;;
+    esac
+}
+_agent_why() {
+    case "$1" in
+        docker)    echo "the stacks start again from these. Images are downloaded again" ;;
+        haos)      echo "Home Assistant restores itself from this one file" ;;
+        minecraft) echo "each archive holds the whole server folder" ;;
+        generic)   echo "enough to rebuild a plain Linux guest. Application data needs EXTRA_PATHS" ;;
+        *)         echo "" ;;
+    esac
+}
+
 if [[ ${#VM_AGENTS[@]} -eq 0 ]]; then
     _warn "No VM_AGENTS configured"
 else
@@ -178,6 +223,11 @@ else
 
         if ssh "${VM_SSH_OPTS[@]}" -o ConnectTimeout=5 "$ssh_user@$vm_host" exit 2>/dev/null; then
             _ok "[$label] $ssh_user@$vm_host"
+            reported_type=$(ssh "${VM_SSH_OPTS[@]}" -o ConnectTimeout=5 "$ssh_user@$vm_host" \
+                "bash '$agent_path' --type" 2>/dev/null | tail -1) || reported_type=""
+            case "$reported_type" in
+                docker|haos|minecraft|generic) AGENT_TYPE[$label]="$reported_type" ;;
+            esac
         else
             _fail "[$label] $ssh_user@$vm_host — unreachable"
         fi
@@ -194,6 +244,41 @@ if [[ -z "${RCLONE_REMOTE:-}" ]]; then
     _warn "RCLONE_REMOTE not configured — no offsite backup (3-2-1 incomplete)"
 elif ! command -v rclone &>/dev/null; then
     _fail "RCLONE_REMOTE is set but rclone is not installed (apt install rclone)"
+elif [[ "$(offsite_engine)" == "restic" ]]; then
+    _ok "Engine: restic (uploads only changed data, always encrypted)"
+    restic_problem=$(offsite_restic_problem)
+    if [[ -n "$restic_problem" ]]; then
+        _fail "$restic_problem. Uploads are skipped"
+    elif ! rclone lsd "$RCLONE_REMOTE" --max-depth 1 &>/dev/null; then
+        _fail "Remote unreachable: $RCLONE_REMOTE"
+    else
+        _ok "Remote reachable: $RCLONE_REMOTE"
+        # Before the first backup the log folder does not exist, and the
+        # helper cannot append to the log.
+        if snapshot_ids=$(_offsite_restic_ids pabs 2>/dev/null); then
+            snapshot_count=$(grep -c . <<< "$snapshot_ids" || true)
+            repo_bytes=$(_offsite_restic_repo_bytes)
+            _ok "Repository: ${snapshot_count} snapshot(s), $(_bytes_to_gb "${repo_bytes:-0}")GB used"
+        else
+            _warn "Repository: cannot be read yet (no upload so far, or a wrong passphrase)"
+        fi
+        free_bytes=$(_offsite_free_bytes)
+        [[ -z "$free_bytes" ]] || _ok "Remote free: $(_bytes_to_gb "$free_bytes")GB"
+        if [[ -s "$BACKUP_ROOT/.offsite-last-complete" ]]; then
+            last_upload=$(< "$BACKUP_ROOT/.offsite-last-complete")
+            _ok "Last verified complete upload: ${last_upload%.restic}"
+        else
+            _warn "No verified complete upload is recorded"
+        fi
+        if [[ -s "$BACKUP_ROOT/.offsite-last-restore-check" ]]; then
+            read -r restore_check_date _ < "$BACKUP_ROOT/.offsite-last-restore-check"
+            _ok "Last full restore check: $restore_check_date"
+        else
+            _warn "No full restore check so far (run: backup.sh --verify-offsite)"
+        fi
+        [[ "${OFFSITE_RESET_WHEN_FULL:-false}" != "true" ]] \
+            || _warn "OFFSITE_RESET_WHEN_FULL=true: a run that does not fit removes the offsite copy before its upload"
+    fi
 else
     # Encryption status
     enc_mode=$(offsite_encryption_mode)
@@ -241,6 +326,76 @@ else
     else
         _fail "Remote unreachable: $RCLONE_REMOTE"
     fi
+fi
+
+# ---------------------------------------------------------------------------
+# Overview: what is backed up, how, why, where, and what is not
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- What Is Backed Up ---"
+
+NEWEST_COMPLETE=""
+[[ "$USB_OK" != "true" ]] || NEWEST_COMPLETE=$(newest_complete_backup "$BACKUP_ROOT")
+
+_say "  Proxmox host: backup.sh copies these on every run"
+_note "Cluster and node config (/etc/pve), network, hosts, APT sources"
+_note "  why: to rebuild this node with the same settings"
+_note "Definitions of all VMs and containers"
+_note "  why: to recreate each guest with the same hardware and options"
+_note "Cron jobs, firewall rules, SSH keys"
+_note "  why: so that access and schedules work again after a rebuild"
+_note "Package list, disk layout, LVM and ZFS layout"
+_note "  why: as a reference for a reinstall. They are not restored automatically"
+_note "/usr/local/bin, /root/scripts, and config.sh with the secrets removed"
+
+_say "  Guests with an agent: the agent packs the data inside the guest, the host pulls it over SSH"
+if [[ ${#VM_AGENTS[@]} -eq 0 ]]; then
+    _note "None configured"
+fi
+for entry in ${VM_AGENTS[@]+"${VM_AGENTS[@]}"}; do
+    read -r label _ <<< "$entry"
+    [[ -n "$label" ]] || continue
+    _note "[$label] $(_agent_what "${AGENT_TYPE[$label]:-}")"
+    agent_why=$(_agent_why "${AGENT_TYPE[$label]:-}")
+    [[ -z "$agent_why" ]] || _note "  why: $agent_why"
+done
+
+_say "  NOT backed up"
+_note "Virtual disks of VMs and containers. PABS saves definitions and application data, not disk images"
+_note "A guest without an agent: only its definition is saved, nothing inside it"
+if [[ -n "$LATEST" ]]; then
+    for entry in ${VM_AGENTS[@]+"${VM_AGENTS[@]}"}; do
+        read -r label _ <<< "$entry"
+        [[ -n "$label" ]] || continue
+        [[ -n "$(ls -A "$LATEST/vm-agents/$label" 2>/dev/null)" ]] \
+            || _warn "[$label] has no data in the newest backup ($(basename "$LATEST"))"
+    done
+    # RUN-SUMMARY.json holds one notice per line between "notices": [ and ].
+    if [[ -f "$LATEST/RUN-SUMMARY.json" ]]; then
+        while IFS= read -r notice; do
+            notice="${notice#"${notice%%[![:space:]]*}"}"
+            notice="${notice%,}"
+            notice="${notice#\"}"; notice="${notice%\"}"
+            notice="${notice//\\\"/\"}"
+            notice="${notice//\\\\/\\}"
+            [[ -z "$notice" ]] || _warn "Last run: $notice"
+        done < <(sed -n '/"notices": \[/,/^  \]/{/"notices": \[/d;/^  \]/d;p}' "$LATEST/RUN-SUMMARY.json")
+    fi
+fi
+
+_say "  Where the copies are"
+if [[ -n "$NEWEST_COMPLETE" ]]; then
+    _ok "USB drive: newest complete backup $(basename "$NEWEST_COMPLETE")"
+else
+    _fail "USB drive: no complete backup exists"
+fi
+if [[ -z "${RCLONE_REMOTE:-}" ]]; then
+    _warn "Offsite: not configured. A fire or theft that takes the USB drive takes every copy"
+elif [[ -s "$BACKUP_ROOT/.offsite-last-complete" ]]; then
+    offsite_name=$(< "$BACKUP_ROOT/.offsite-last-complete")
+    _ok "Offsite ($RCLONE_REMOTE): newest complete copy ${offsite_name%%.*}"
+else
+    _fail "Offsite ($RCLONE_REMOTE): no complete copy is recorded"
 fi
 
 # ---------------------------------------------------------------------------

@@ -68,6 +68,83 @@ have_command() {
 }
 
 # ---------------------------------------------------------------------------
+# Phase timing
+# ---------------------------------------------------------------------------
+
+PHASE_NAMES=()
+PHASE_SECS=()
+_PHASE_OPEN=""
+_PHASE_START=0
+
+# Seconds since the run started.
+_phase_now() { echo "$SECONDS"; }
+
+# phase_begin NAME: closes the open phase and starts NAME.
+phase_begin() {
+    phase_end
+    _PHASE_OPEN="$1"
+    _PHASE_START=$(_phase_now)
+}
+
+phase_end() {
+    [[ -n "$_PHASE_OPEN" ]] || return 0
+    PHASE_NAMES+=("$_PHASE_OPEN")
+    PHASE_SECS+=("$(( $(_phase_now) - _PHASE_START ))")
+    _PHASE_OPEN=""
+}
+
+phase_table() {
+    local i
+    log "Phase timing:"
+    for (( i = 0; i < ${#PHASE_NAMES[@]}; i++ )); do
+        log "$(printf '  %-14s %6ss' "${PHASE_NAMES[$i]}" "${PHASE_SECS[$i]}")"
+    done
+    log "$(printf '  %-14s %6ss' total "$(_phase_now)")"
+}
+
+# Prints TEXT as a JSON string.
+_json_string() {
+    local s
+    s=$(printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037')
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//$'\n'/\\n}
+    s=${s//$'\t'/\\t}
+    s=${s//$'\r'/\\r}
+    printf '"%s"' "$s"
+}
+
+# write_run_summary DIR RESULT
+# RUN-SUMMARY.json is written after the manifest, so the manifest does not
+# list it and --verify does not cover it. pabs-status.sh reads the notices,
+# one per line.
+write_run_summary() {
+    local dir="$1" result="$2" i sep="" notice
+    {
+        printf '{\n'
+        printf '  "version": "%s",\n' "$SCRIPT_VERSION"
+        printf '  "date": "%s",\n' "$DATE"
+        printf '  "result": "%s",\n' "$result"
+        printf '  "warnings": %d,\n' "$WARNINGS"
+        printf '  "errors": %d,\n' "$ERRORS"
+        printf '  "total_seconds": %d,\n' "$(_phase_now)"
+        printf '  "phases": ['
+        for (( i = 0; i < ${#PHASE_NAMES[@]}; i++ )); do
+            printf '%s\n    {"name": "%s", "seconds": %d}' "$sep" "${PHASE_NAMES[$i]}" "${PHASE_SECS[$i]}"
+            sep=","
+        done
+        printf '\n  ],\n'
+        printf '  "notices": ['
+        sep=""
+        for notice in ${RUN_NOTICES[@]+"${RUN_NOTICES[@]}"}; do
+            printf '%s\n    %s' "$sep" "$(_json_string "$notice")"
+            sep=","
+        done
+        printf '\n  ]\n}\n'
+    } > "$dir/RUN-SUMMARY.json"
+}
+
+# ---------------------------------------------------------------------------
 # Notifications — dual-channel: Discord (primary) + mail (fallback)
 # ---------------------------------------------------------------------------
 

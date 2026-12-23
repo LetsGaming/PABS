@@ -108,14 +108,24 @@ verify_manifest_on_usb() {
 }
 
 # Renames the new backup to <date>.bad so that nothing treats it as a restore
-# point. Only the latest one is kept.
+# point. Only the latest one is kept. If the rename fails, the backup is
+# marked INCOMPLETE instead, so that it never counts as a complete backup.
 set_aside_bad_backup() {
     local dir
     while IFS= read -r dir; do
         rm -rf "$dir"
     done < <(list_bad_backups "$BACKUP_ROOT")
-    mv "$FINAL_DIR" "$FINAL_DIR.bad"
-    log "  Backup set aside: $FINAL_DIR.bad"
+    if mv "$FINAL_DIR" "$FINAL_DIR.bad" 2>>"$LOG"; then
+        log "  Backup set aside: $FINAL_DIR.bad"
+        return 0
+    fi
+
+    local state="It is marked INCOMPLETE."
+    printf '%s\n' "This backup failed the check on the USB drive. Do not restore from it." \
+        >> "$FINAL_DIR/INCOMPLETE" 2>>"$LOG" \
+        || state="It could NOT be marked either, so it still looks like a normal backup."
+    log_err "The corrupt backup $FINAL_DIR could not be renamed to .bad. $state"
+    dispatch_alert "The corrupt backup $DATE could not be renamed to $DATE.bad. $state Do not restore from it. Check the USB drive."
 }
 
 # A run that lost power during the USB transfer leaves <date>.tmp behind. Call
@@ -126,6 +136,21 @@ remove_interrupted_transfers() {
         log_warn "Removing interrupted transfer: $dir"
         rm -rf "$dir"
     done < <(list_interrupted_transfers "$BACKUP_ROOT")
+}
+
+# Removes what a killed run left in the staging area. The lock is held, so
+# none of it belongs to a run that is still alive.
+remove_staging_leftovers() {
+    local d='[0-9][0-9]' item
+    local stamp="$d$d-$d-${d}_$d-$d-$d"
+    while IFS= read -r -d '' item; do
+        log_warn "Removing staging leftover: $item"
+        rm -rf "$item"
+    done < <(find "$LOCAL_STAGE_BASE" -mindepth 1 -maxdepth 1 \
+                \( -name ".tmp-$stamp" -o -name ".offsite-unpack-$stamp" \
+                   -o -name ".restic-probe-$stamp" -o -name ".pabs-agent-notices-$stamp" \
+                   -o -name ".offsite-verify-$stamp" \) \
+                -print0 2>/dev/null)
 }
 
 # -----------------------------------------------------------------------------

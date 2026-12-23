@@ -48,6 +48,17 @@ KEEP_BACKUPS=4    # ~1 month at weekly cadence
 KEEP_BACKUPS=8    # ~2 months
 ```
 
+### `BACKUP_MAX_AGE_DAYS`
+
+**Type:** positive integer | **Default:** `8`
+
+`pabs-status.sh --alert-if-stale` sends an alert when the newest complete backup on the USB drive is older than this many days. With `RCLONE_REMOTE` set, the same limit applies to the newest complete offsite copy. It also alerts when the drive is not mounted or no complete backup exists. Set the value to the days between two scheduled runs plus one. The setup wizard does that and schedules the check daily.
+
+```bash
+BACKUP_MAX_AGE_DAYS=8    # weekly backups
+BACKUP_MAX_AGE_DAYS=2    # daily backups
+```
+
 ### Filesystem requirement
 
 PABS requires the USB partition to be formatted as **ext4**. exFAT, FAT32, and NTFS are not supported — rsync cannot create symlinks or set Unix permissions on those filesystems, so the transfer fails.
@@ -358,6 +369,28 @@ RCLONE_MAX_STORAGE_GB=14    # fit within Google Drive's 15 GB free tier
 For a remote that cannot hold two archives. Without it, every upload after the first fails there. With `true`, PABS removes the last archive before the upload when all of these are true: `RCLONE_MAX_STORAGE_GB` is above 0, the new backup is complete, the new archive fits under the cap on its own, and nothing else makes enough room. This overrides `RCLONE_KEEP_MIN`.
 
 **Risk:** there is no offsite copy while the upload runs, or after a failed upload. PABS sends an alert before it removes the archive. The USB backups are not affected.
+
+### `OFFSITE_ENGINE`
+
+**Type:** `archive` or `restic` | **Default:** `archive`
+
+How the backup goes offsite. `archive` uploads one full archive per run. `restic` keeps a restic repository in `<RCLONE_REMOTE>/restic` and uploads only the data that changed. `restic` needs the `restic` package and `RCLONE_ENCRYPTION_PASSWORD`, and it does not work with `RCLONE_ENCRYPTION_METHOD="gpg-key"`. See [offsite sync](offsite.md#two-engines).
+
+With `restic`, `RCLONE_KEEP_MAX` is the number of backups to keep offsite. `RCLONE_KEEP_MIN`, `RCLONE_MAX_STORAGE_GB`, `RCLONE_REPLACE_WHEN_FULL` and `OFFSITE_TMP_DIR` apply to `archive` only.
+
+### `OFFSITE_RESET_WHEN_FULL`
+
+**Type:** `true` or `false` | **Default:** `false`
+
+restic engine only, for a remote that is too small for the stored data plus what changed. With `false`, an upload that does not fit is not made: PABS sends an alert and the earlier offsite copy stays. With `true`, PABS removes the repository before the upload when all of these are true: the new backup is complete, removing older snapshots did not make enough room, and the measured size of the new backup fits on the emptied remote.
+
+**Risk:** there is no offsite copy while the upload runs, or after a failed upload. PABS sends an alert before it removes the repository. The USB backups are not affected.
+
+### `OFFSITE_CHECK_DATA_PERCENT`
+
+**Type:** integer from 0 to 100 | **Default:** `2`
+
+restic engine only. After each upload, PABS downloads this share of the data in the repository and compares it with its checksums. `0` checks the structure of the repository only. `backup.sh --verify-offsite` checks all of it.
 
 ### `RCLONE_ENCRYPTION_PASSWORD`
 

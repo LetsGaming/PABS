@@ -103,6 +103,7 @@ Also handles:
 - **rclone remote verification** — checks if the remote is configured, offers to open `rclone config` inline if not. Includes instructions for headless OAuth setup.
 - **Connectivity test**: verifies that the remote is reachable.
 - **Saved last**: `RCLONE_REMOTE` is written only after the encryption step succeeded or you declined encryption.
+- **Upload method** — `restic` (proposed) or `archive`. Sets `OFFSITE_ENGINE`. With `restic` the step offers to install the package, asks how many backups to keep, and requires a passphrase. A config with public-key encryption stays on `archive`.
 - **Bandwidth limit** — sets `RCLONE_EXTRA_OPTS` (default: `--bwlimit 5M`).
 - **Encryption** — asks for a passphrase and confirms it. Shows a warning to store the passphrase before proceeding. The passphrase is redacted from the `config.sh` copy written to USB.
 
@@ -117,6 +118,10 @@ Four presets plus a custom expression option. Writes to root's crontab, removing
 | 3 | `0 3 * * *` | Daily at 03:00 |
 | 4 | `0 3 1 * *` | Monthly, 1st of month at 03:00 |
 | 5 | custom | Enter any cron expression |
+
+The step also adds a daily check at 09:30, `pabs-status.sh --alert-if-stale`, and sets `BACKUP_MAX_AGE_DAYS` to match the schedule: 8 for weekly, 2 for daily, 32 for monthly. With a custom expression it asks for the number. If you keep an existing schedule, the step still offers the daily check.
+
+With the restic offsite engine, the step also adds a monthly `backup.sh --verify-offsite` on the 1st at 04:15. It restores the offsite copy to scratch space and compares every file with its checksum.
 
 ### Step 7 — First backup run (`run`)
 

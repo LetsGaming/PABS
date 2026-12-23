@@ -55,6 +55,9 @@ validate_config() {
     _is_pint "${KEEP_BACKUPS:-}" \
         || { log_err "KEEP_BACKUPS must be an integer ≥ 1 (got '${KEEP_BACKUPS:-}')"; : $(( errors++ )); }
 
+    [[ -z "${BACKUP_MAX_AGE_DAYS:-}" ]] || _is_pint "$BACKUP_MAX_AGE_DAYS" \
+        || { log_err "BACKUP_MAX_AGE_DAYS must be an integer ≥ 1 (got '$BACKUP_MAX_AGE_DAYS')"; : $(( errors++ )); }
+
     # (VM_AGENT_KEEP_BUNDLES was removed in 3.6 — a leftover value in an old
     # config.sh is harmless and simply ignored.)
     for var in VM_AGENT_MAX_PARALLEL VM_AGENT_TIMEOUT VM_AGENT_PULL_TIMEOUT \
@@ -104,6 +107,32 @@ validate_config() {
             : $(( errors++ ))
         fi
     fi
+
+    # --- Offsite engine ---
+    case "${OFFSITE_ENGINE:-archive}" in
+        archive) ;;
+        restic)
+            if [[ -n "${RCLONE_REMOTE:-}" ]]; then
+                if [[ "${RCLONE_ENCRYPTION_METHOD:-}" == "gpg-key" ]]; then
+                    log_err "OFFSITE_ENGINE=restic cannot use RCLONE_ENCRYPTION_METHOD=gpg-key. Use OFFSITE_ENGINE=archive for public-key encryption"
+                    : $(( errors++ ))
+                elif [[ -z "${RCLONE_ENCRYPTION_PASSWORD:-}" ]]; then
+                    log_err "OFFSITE_ENGINE=restic needs RCLONE_ENCRYPTION_PASSWORD, restic always encrypts"
+                    : $(( errors++ ))
+                fi
+            fi
+            ;;
+        *) log_err "OFFSITE_ENGINE must be 'archive' or 'restic' (got '${OFFSITE_ENGINE:-}')"; : $(( errors++ )) ;;
+    esac
+    if [[ -n "${OFFSITE_CHECK_DATA_PERCENT:-}" ]] \
+            && { ! _is_uint "$OFFSITE_CHECK_DATA_PERCENT" || [[ $OFFSITE_CHECK_DATA_PERCENT -gt 100 ]]; }; then
+        log_err "OFFSITE_CHECK_DATA_PERCENT must be an integer from 0 to 100 (got '$OFFSITE_CHECK_DATA_PERCENT')"
+        : $(( errors++ ))
+    fi
+    case "${OFFSITE_RESET_WHEN_FULL:-false}" in
+        true|false) ;;
+        *) log_err "OFFSITE_RESET_WHEN_FULL must be 'true' or 'false' (got '${OFFSITE_RESET_WHEN_FULL:-}')"; : $(( errors++ )) ;;
+    esac
 
     # --- VM_AGENTS entries: shape + label charset ---
     if [[ -n "${VM_AGENTS[*]:-}" ]]; then

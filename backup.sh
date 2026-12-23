@@ -28,6 +28,9 @@
 # Usage:
 #   ./backup.sh               — normal backup run
 #   ./backup.sh --dry-run     : preflight, section log and agent SSH check, no writes
+#   ./backup.sh --verify      : re-check the newest backup on the USB
+#   ./backup.sh --verify-offsite : restore the newest complete offsite snapshot
+#                               to scratch space and check it (restic engine)
 #   (schedule with cron: 0 3 * * 0 /path/to/pabs/backup.sh)
 # =============================================================================
 
@@ -51,19 +54,26 @@ normalize_path
 DRY_RUN=false
 VERIFY_MODE=false
 VERIFY_TARGET=""
+VERIFY_OFFSITE=false
 for arg in "$@"; do
     case "$arg" in
         --dry-run) DRY_RUN=true ;;
+        --verify-offsite) VERIFY_OFFSITE=true ;;
         --verify)  VERIFY_MODE=true ;;
         --verify=*) VERIFY_MODE=true; VERIFY_TARGET="${arg#*=}" ;;
         --help|-h)
-            echo "Usage: $0 [--dry-run] [--verify[=BACKUP_DIR]]"
+            echo "Usage: $0 [--dry-run] [--verify[=BACKUP_DIR]] [--verify-offsite]"
             echo "  --dry-run  Run preflight checks and log what would be backed up."
             echo "             Writes nothing and sends no alerts. Checks that each"
             echo "             VM agent host answers over SSH (exit 1 if one does not)."
             echo "  --verify   Verify the MANIFEST.sha256 of the latest backup on USB"
             echo "             (or of =BACKUP_DIR if given) without running a backup."
             echo "             Exit: 0 = all checksums OK, 1 = failure/corruption."
+            echo "  --verify-offsite"
+            echo "             Restore the newest complete offsite snapshot into the staging"
+            echo "             area, compare every file with its checksum, and remove it."
+            echo "             Needs OFFSITE_ENGINE=restic. Sends an alert on failure."
+            echo "             Exit: 0 = the snapshot restores and matches, 1 = it does not."
             exit 0
             ;;
         *) echo "Unknown argument: $arg"; exit 1 ;;
@@ -164,7 +174,18 @@ fi
 
 [[ "$DRY_RUN" == "true" ]] && log "======== DRY-RUN MODE — no writes will occur ========"
 maybe_run "acquire lock $LOCK_FILE" acquire_lock
+
+# --verify-offsite: prove that the offsite copy restores, then exit. It holds
+# the lock, because a backup run removes snapshots.
+if [[ "$VERIFY_OFFSITE" == "true" ]]; then
+    verify_rc=0
+    offsite_restic_verify || verify_rc=1
+    release_lock
+    trap - ERR EXIT
+    exit "$verify_rc"
+fi
 maybe_run "remove interrupted USB transfers" remove_interrupted_transfers
+maybe_run "remove staging leftovers" remove_staging_leftovers
 
 log "========================================"
 log "PABS backup started — $DATE"
@@ -199,6 +220,7 @@ RUN_NOTICES=()
 maybe_run "mkdir staging $STAGE_DIR" mkdir -p "$STAGE_DIR"
 
 # --- Backup sections — all output goes to STAGE_DIR on local SSD --------
+phase_begin sections
 maybe_run "section_proxmox_configs"   section_proxmox_configs
 maybe_run "section_vm_ct_definitions" section_vm_ct_definitions
 maybe_run "section_cron_jobs"         section_cron_jobs
@@ -206,7 +228,9 @@ maybe_run "section_firewall"          section_firewall
 maybe_run "section_ssh_keys"          section_ssh_keys
 maybe_run "section_system_state"      section_system_state
 maybe_run "section_custom_scripts"    section_custom_scripts
+phase_begin agents
 maybe_run "section_vm_agents"         section_vm_agents
+phase_end
 
 if [[ "$DRY_RUN" == "true" ]]; then
     check_agent_reachability
@@ -225,10 +249,12 @@ fi
 
 # Verify integrity on local SSD before a single byte goes to USB.
 # A failed check aborts cleanly; _on_exit cleans up STAGE_DIR.
+phase_begin manifest
 generate_and_verify_manifest
 
 # --- Atomic USB commit sequence -----------------------------------------
 
+phase_begin usb_transfer
 ensure_usb_space
 
 log "Flushing local write buffers..."
@@ -272,12 +298,14 @@ mv "$FINAL_DIR.tmp" "$FINAL_DIR" || {
 }
 sync
 
-# Local staging freed — USB holds the only copy now
-rm -rf "$STAGE_DIR"
+# The restic offsite engine uploads from the staged tree, so it stays until
+# that step is over.
+offsite_keeps_stage || rm -rf "$STAGE_DIR"
 
 # Re-attach trap for post-commit work (generate_restore_script, verification)
 trap '_on_exit' ERR EXIT
 
+phase_begin usb_verify
 generate_restore_script
 generate_readme
 generate_dr_playbook
@@ -291,16 +319,21 @@ sync
 # This now also covers the generated docs appended above.
 if ! verify_manifest_on_usb; then
     set_aside_bad_backup
+    rm -rf "$STAGE_DIR"
     release_lock
     trap - ERR EXIT
     exit 1
 fi
 
 # Offsite sync — runs only if RCLONE_REMOTE is configured, non-fatal on failure
+phase_begin offsite
 offsite_sync
+rm -rf "$STAGE_DIR"
 
 # Rotate old backups only after the new one is successfully committed
+phase_begin rotation
 rotate_old_backups
+phase_end
 
 release_lock
 trap - ERR EXIT
@@ -314,6 +347,12 @@ log "Size     : $BACKUP_SIZE"
 log "Warnings : $WARNINGS"
 log "Errors   : $ERRORS"
 log "========================================"
+
+phase_table
+run_result=success
+[[ $ERRORS -eq 0 ]] || run_result=errors
+write_run_summary "$FINAL_DIR" "$run_result" 2>>"$LOG" \
+    || log_warn "Could not write RUN-SUMMARY.json to $FINAL_DIR"
 
 # Skipped-item report (audit BUG-01/03): everything an agent reported as NOT
 # backed up is repeated here and appended to the alert, so a data gap can
