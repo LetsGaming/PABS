@@ -277,8 +277,9 @@ mv "$FINAL_DIR.tmp" "$FINAL_DIR" || {
 }
 sync
 
-# Local staging freed — USB holds the only copy now
-rm -rf "$STAGE_DIR"
+# The restic offsite engine uploads from the staged tree, so it stays until
+# that step is over.
+offsite_keeps_stage || rm -rf "$STAGE_DIR"
 
 # Re-attach trap for post-commit work (generate_restore_script, verification)
 trap '_on_exit' ERR EXIT
@@ -297,6 +298,7 @@ sync
 # This now also covers the generated docs appended above.
 if ! verify_manifest_on_usb; then
     set_aside_bad_backup
+    rm -rf "$STAGE_DIR"
     release_lock
     trap - ERR EXIT
     exit 1
@@ -305,6 +307,7 @@ fi
 # Offsite sync — runs only if RCLONE_REMOTE is configured, non-fatal on failure
 phase_begin offsite
 offsite_sync
+rm -rf "$STAGE_DIR"
 
 # Rotate old backups only after the new one is successfully committed
 phase_begin rotation

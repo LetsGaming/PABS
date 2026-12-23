@@ -76,17 +76,20 @@ PHASE_SECS=()
 _PHASE_OPEN=""
 _PHASE_START=0
 
+# Seconds since the run started.
+_phase_now() { echo "$SECONDS"; }
+
 # phase_begin NAME: closes the open phase and starts NAME.
 phase_begin() {
     phase_end
     _PHASE_OPEN="$1"
-    _PHASE_START=$SECONDS
+    _PHASE_START=$(_phase_now)
 }
 
 phase_end() {
     [[ -n "$_PHASE_OPEN" ]] || return 0
     PHASE_NAMES+=("$_PHASE_OPEN")
-    PHASE_SECS+=("$(( SECONDS - _PHASE_START ))")
+    PHASE_SECS+=("$(( $(_phase_now) - _PHASE_START ))")
     _PHASE_OPEN=""
 }
 
@@ -96,7 +99,7 @@ phase_table() {
     for (( i = 0; i < ${#PHASE_NAMES[@]}; i++ )); do
         log "$(printf '  %-14s %6ss' "${PHASE_NAMES[$i]}" "${PHASE_SECS[$i]}")"
     done
-    log "$(printf '  %-14s %6ss' total "$SECONDS")"
+    log "$(printf '  %-14s %6ss' total "$(_phase_now)")"
 }
 
 # write_run_summary DIR RESULT
@@ -111,7 +114,7 @@ write_run_summary() {
         printf '  "result": "%s",\n' "$result"
         printf '  "warnings": %d,\n' "$WARNINGS"
         printf '  "errors": %d,\n' "$ERRORS"
-        printf '  "total_seconds": %d,\n' "$SECONDS"
+        printf '  "total_seconds": %d,\n' "$(_phase_now)"
         printf '  "phases": ['
         for (( i = 0; i < ${#PHASE_NAMES[@]}; i++ )); do
             printf '%s\n    {"name": "%s", "seconds": %d}' "$sep" "${PHASE_NAMES[$i]}" "${PHASE_SECS[$i]}"
