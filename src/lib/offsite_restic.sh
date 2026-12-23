@@ -345,7 +345,7 @@ _offsite_restic_full_size() {
 _OFFSITE_RESTIC_RESET_DONE=false
 
 _offsite_restic_fail() {
-    local state="The USB backup is intact."
+    local state="The earlier offsite copy is unchanged. The USB backup is intact."
     [[ "$_OFFSITE_RESTIC_RESET_DONE" != "true" ]] \
         || state="The offsite copy was removed before this upload, so there is NO offsite copy now. The USB backup is intact."
     log_err "Offsite: $1"
@@ -396,7 +396,7 @@ offsite_restic_sync() {
     log "  Upload size: $(( need / 1048576 ))MB"
 
     if ! _offsite_restic_fits "$need" && ! _offsite_restic_make_room "$tree" "$need"; then
-        _offsite_restic_fail "the upload ($(( need / 1048576 ))MB) does not fit on the remote. The earlier offsite copy stays"
+        _offsite_restic_fail "the upload ($(( need / 1048576 ))MB) does not fit on the remote"
         return 0
     fi
 
