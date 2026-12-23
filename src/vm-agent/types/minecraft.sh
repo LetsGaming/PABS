@@ -36,6 +36,14 @@
 #                           you have a specific reason.
 #   MC_MIN_AGE_MINUTES=5    Skip archives younger than this — guards against
 #                           pulling a file still being compressed.
+#   MC_ARCHIVES_RSYNCABLE=false
+#                           Set to true when minecraft-server-setup makes its
+#                           archives with "zstd --rsyncable". The bundle is
+#                           then a plain .tar that holds the archives
+#                           unchanged, so the restic offsite engine on the
+#                           host uploads only the parts of a world that
+#                           changed. With false the bundle is a .tar.zst, and
+#                           the host unpacks it for the offsite copy.
 #   EXTRA_PATHS=""          Space-separated extra paths to include (universal — same variable across all types).
 #                           Use this for anything outside the archive:
 #                             EXTRA_PATHS="/etc/systemd/system/survival.service"
@@ -50,6 +58,7 @@ MC_KEEP_WEEKLY="${MC_KEEP_WEEKLY:-4}"
 MC_KEEP_DAILY="${MC_KEEP_DAILY:-0}"
 MC_MIN_AGE_MINUTES="${MC_MIN_AGE_MINUTES:-5}"
 MC_EXTRA_PATHS="${EXTRA_PATHS:-}"
+MC_ARCHIVES_RSYNCABLE="${MC_ARCHIVES_RSYNCABLE:-false}"
 
 # Populated during run_backup, used by restore notes
 _mc_instances=()
@@ -267,6 +276,10 @@ run_backup() {
     stage_cmd "system-state/hostname.txt"      "Hostname"      hostname
 
     _write_restore_notes
+
+    if [[ "$MC_ARCHIVES_RSYNCABLE" == "true" ]]; then
+        AGENT_BUNDLE_PLAIN_TAR=1
+    fi
 
     log "Minecraft backup complete — $_mc_total_archives archive(s), ~${_mc_total_size_mb}MB"
 }

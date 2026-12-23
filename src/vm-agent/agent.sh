@@ -52,7 +52,7 @@ umask 077
 # failures visible in the PABS backup log. The trap fires before exit.
 trap 'echo "[pabs-agent] FATAL: exited with code $? at line $LINENO (${BASH_COMMAND})" >&2' ERR
 
-AGENT_VERSION="1.2"
+AGENT_VERSION="1.3"
 # Config file path resolution:
 #   1. Prefer a config file co-located with the agent itself
 #      (e.g. /config/.pabs-agent/config on HAOS — survives OS updates because
@@ -571,12 +571,22 @@ Kernel:   $(uname -r)
             meta_path=""
         fi
     else
-        # Handler populated $STAGE_DIR — compress it with zstd.
-        final_path="${output_path}.tar.zst"
-        log "Compressing bundle..."
-        local bundle_tmp="${final_path}.tmp"
-        BUNDLE_TMP="$bundle_tmp"
-        tar -C "$STAGE_DIR" -cf - . | zstd -q -T0 -o "$bundle_tmp"
+        # Handler populated $STAGE_DIR. A handler whose data is compressed
+        # already sets AGENT_BUNDLE_PLAIN_TAR, and the bundle is a plain tar.
+        local bundle_tmp
+        if [[ -n "${AGENT_BUNDLE_PLAIN_TAR:-}" ]]; then
+            final_path="${output_path}.tar"
+            log "Writing bundle (not compressed again)..."
+            bundle_tmp="${final_path}.tmp"
+            BUNDLE_TMP="$bundle_tmp"
+            tar -C "$STAGE_DIR" -cf "$bundle_tmp" .
+        else
+            final_path="${output_path}.tar.zst"
+            log "Compressing bundle..."
+            bundle_tmp="${final_path}.tmp"
+            BUNDLE_TMP="$bundle_tmp"
+            tar -C "$STAGE_DIR" -cf - . | zstd -q -T0 -o "$bundle_tmp"
+        fi
         mv "$bundle_tmp" "$final_path"
         log "Bundle written: $final_path"
         meta_path=""
