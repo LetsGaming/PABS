@@ -161,12 +161,25 @@ _offsite_tree_fits() {
     (( _OFFSITE_TREE_BYTES <= _OFFSITE_UNPACK_LEFT ))
 }
 
-# Entries in the tar stream of a compressed bundle, or nothing on failure.
+# Files and folders the tar stream of a compressed bundle creates, or nothing
+# on failure. Every part of every listed path counts, because tar also makes
+# the folders above an entry that the stream does not list.
 _offsite_entry_count() {
     (
         set -o pipefail
-        zstd -dqc -- "$1" 2>>"$LOG" | tar -t 2>>"$LOG" | wc -l
+        zstd -dqc -- "$1" 2>>"$LOG" | tar -t 2>>"$LOG" \
+            | awk -F/ '{ for (i = 1; i <= NF; i++) if ($i != "" && $i != ".") n++ } END { print n + 0 }'
     ) || true
+}
+
+# True when the staging filesystem has COUNT inodes free, or does not report
+# its inodes.
+_offsite_inodes_free() {
+    local free
+    free=$(df -Pi "$LOCAL_STAGE_BASE" 2>/dev/null | awk 'NR==2{print $4}') || return 0
+    [[ "$free" =~ ^[0-9]+$ ]] || return 0
+    # Filesystems without a fixed inode table report 0.
+    (( free == 0 || $1 < free ))
 }
 
 # _offsite_unpack_bundle BUNDLE SCRATCH
@@ -188,6 +201,7 @@ _offsite_unpack_bundle() {
     entries=""
     [[ -z "$size" ]] || entries=$(_offsite_entry_count "$bundle")
     if [[ ! "$entries" =~ ^[0-9]{1,12}$ ]] || (( size + entries * 4096 > _OFFSITE_UNPACK_LEFT )) \
+            || ! _offsite_inodes_free "$entries" \
             || ! zstd -dqc -- "$bundle" 2>>"$LOG" | tar -xf - -C "$work" 2>>"$LOG"; then
         rm -rf "$work"
         log_warn "Offsite: ${bundle##*/} cannot be unpacked within the staging space, it stays packed"

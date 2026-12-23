@@ -2428,12 +2428,15 @@ _wizard_offsite() {
     AUTO_YES=true
     rclone() { [[ "$1" != listremotes ]] || echo gdrive:; }
     gpg() { :; }
+    restic() { :; }
     printf '%s\n' "$1" "$2" > "$BATS_TEST_TMPDIR/entries"
     _ask_secret() {
         head -n 1 "$BATS_TEST_TMPDIR/entries"
         sed -i 1d "$BATS_TEST_TMPDIR/entries"
     }
-    run _step_offsite < /dev/null
+    # WIZ_ANSWERS: typed answers, one per line. The first is the provider, the
+    # second the engine. Questions past the last line take their default.
+    run _step_offsite <<< "${WIZ_ANSWERS:-}"
 }
 
 @test "wizard: a passphrase mismatch leaves offsite disabled" {
@@ -3633,4 +3636,77 @@ _restic_bundle_from() {
 
     [ "$status" -ne 0 ]
     [ -z "$(ls -A "$BATS_TEST_TMPDIR/stage/pabs-bundle-test.tar.zst")" ]
+}
+
+@test "wizard: a new offsite setup uses the restic engine" {
+    WIZ_ANSWERS=$'1\n1' _wizard_offsite same same
+
+    [ "$(_cfg_get OFFSITE_ENGINE)" = "restic" ]
+    [ "$(_cfg_get RCLONE_REMOTE)" = "gdrive:proxmox-backup" ]
+    [ "$(_cfg_get RCLONE_ENCRYPTION_PASSWORD)" = "same" ]
+}
+
+@test "wizard: the archive engine can still be chosen" {
+    WIZ_ANSWERS=$'1\n2' _wizard_offsite same same
+
+    [ "$(_cfg_get OFFSITE_ENGINE)" = "archive" ]
+    [ "$(_cfg_get RCLONE_REMOTE)" = "gdrive:proxmox-backup" ]
+}
+
+@test "wizard: the restic engine without a passphrase leaves offsite disabled" {
+    WIZ_ANSWERS=$'1\n1' _wizard_offsite "" ""
+
+    [ -z "$(_cfg_get RCLONE_REMOTE)" ]
+    [ "$(_cfg_get OFFSITE_ENGINE)" = "archive" ]
+    [[ "$output" == *"needs a passphrase"* ]]
+}
+
+@test "wizard: public-key encryption keeps the archive engine" {
+    CONFIG="$BATS_TEST_TMPDIR/config.sh"
+    cp "$PABS_DIR/config.template.sh" "$CONFIG"
+    printf '\nRCLONE_ENCRYPTION_METHOD="gpg-key"\nRCLONE_ENCRYPTION_RECIPIENT="me@example.org"\n' >> "$CONFIG"
+    source "$PABS_DIR/src/setup/ui.sh"
+    source "$PABS_DIR/src/setup/config_editor.sh"
+    source "$PABS_DIR/src/setup/steps/offsite.sh"
+    JUMP_STEP=""; AUTO_YES=true
+    rclone() { [[ "$1" != listremotes ]] || echo gdrive:; }
+    gpg() { :; }; restic() { :; }
+    _ask_secret() { echo unused; }
+
+    run _step_offsite <<< $'1\n1'
+
+    [ "$(_cfg_get OFFSITE_ENGINE)" = "archive" ]
+    [ "$(_cfg_get RCLONE_REMOTE)" = "gdrive:proxmox-backup" ]
+    [[ "$output" == *"public-key"* ]]
+}
+
+@test "wizard: the dependency step lists restic" {
+    _source_wizard_step deps
+    apt-get() { echo "APT $*"; }
+
+    run _step_deps < /dev/null
+
+    [[ "$output" == *"restic"* ]]
+}
+
+@test "offsite restic: folders that a deep path implies count towards the unpack limit" {
+    _restic_run
+    local deep="$BATS_TEST_TMPDIR/deep" path i
+    path="$deep"
+    for i in $(seq 1 400); do path+="/d"; done
+    mkdir -p "$path"
+    : > "$path/f"
+    rm -f "$STAGE_DIR/vm-agents/web/"*.tar.zst
+    # Only the file is listed, so the 400 folders above it have no entry.
+    tar -C "$deep" -cf - "${path#"$deep"/}/f" | zstd -q -o "$STAGE_DIR/vm-agents/web/pabs-bundle-web-$DATE.tar.zst"
+    _offsite_unpack_budget() { echo 1000000; }
+    tar() {
+        [[ " $* " != *" -xf "* ]] || echo extracted >> "$BATS_TEST_TMPDIR/tar-extracts"
+        command tar "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f tar
+
+    [ ! -e "$BATS_TEST_TMPDIR/tar-extracts" ]
 }
