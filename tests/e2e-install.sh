@@ -108,9 +108,12 @@ step "The missed-run check is quiet"
 bash "$PABS/pabs-status.sh" --alert-if-stale || fail "the missed-run check reports a problem"
 
 step "Status"
-status=0
-bash "$PABS/pabs-status.sh" || status=$?
-[[ $status -ne 1 ]] || fail "pabs-status reports an error"
+# The exit status also covers the health of this machine's own disks, which
+# is not what this test is about. The two lines about the copies are.
+bash "$PABS/pabs-status.sh" | tee /tmp/pabs-e2e-status.log || true
+grep -q "✓  USB drive: newest complete backup" /tmp/pabs-e2e-status.log || fail "the status shows no complete backup on the drive"
+grep -q "✓  Offsite ($REMOTE): newest complete copy" /tmp/pabs-e2e-status.log || fail "the status shows no complete offsite copy"
+grep -q "Last full restore check" /tmp/pabs-e2e-status.log || fail "the status shows no restore check"
 
 step "A second run uploads only the change"
 sleep 1
