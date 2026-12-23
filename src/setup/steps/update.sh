@@ -196,8 +196,26 @@ _update_push_agents() {
 # Entry point — called by _do_update in setup.sh
 # ---------------------------------------------------------------------------
 
+# Adds the scheduled checks of newer versions to a host that already runs
+# backups on a schedule. A host without a schedule gets none.
+_update_schedule_checks() {
+    crontab -l 2>/dev/null | grep -F "$BACKUP_SCRIPT" | grep -qvF -- "--verify-offsite" || return 0
+    _header "Scheduled checks"
+    _cron_add_stale_check
+    _cron_add_restore_check
+}
+
 _step_update() {
+    # setup.sh was loaded before the pull, so it is the old one and may not
+    # have sourced what this newer step needs.
+    local setup_dir="${BASH_SOURCE[0]%/*}"
+    # shellcheck source=src/lib/validate.sh
+    declare -F warn_expanding_secrets >/dev/null || source "$setup_dir/../../lib/validate.sh"
+    # shellcheck source=src/setup/steps/cron.sh
+    declare -F _cron_add_stale_check >/dev/null || source "$setup_dir/cron.sh"
+
     _update_migrate_config
     warn_expanding_secrets "$CONFIG" _warn
+    _update_schedule_checks
     _update_push_agents
 }

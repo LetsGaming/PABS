@@ -4115,3 +4115,99 @@ _overview_sandbox() {
 
     [[ "$output" == *"USB drive: no complete backup exists"* ]]
 }
+
+# ---------------------------------------------------------------------------
+# One-time setup: nothing is left for the user to do by hand
+# ---------------------------------------------------------------------------
+
+# The run step with a backup script that records how it was called.
+# $1: exit status of a backup, $2: exit status of --verify, $3: typed choice.
+_wizard_first_run() {
+    _source_wizard_step run
+    BOLD=""; GREEN=""; RESET=""
+    BACKUP_SCRIPT="$BATS_TEST_TMPDIR/backup.sh" STATUS_SCRIPT="$BATS_TEST_TMPDIR/status.sh"
+    cat > "$BACKUP_SCRIPT" <<SCRIPT
+echo "\$*" >> "$BATS_TEST_TMPDIR/backup-calls"
+case "\$*" in *--verify*) exit $2 ;; esac
+exit $1
+SCRIPT
+    echo "exit 0" > "$STATUS_SCRIPT"
+    # A typed choice is read only without --yes.
+    [[ -z "${3:-}" ]] || AUTO_YES=false
+    run _step_run <<< "${3:-}"
+}
+
+@test "wizard: the first backup is verified right after it ran" {
+    _wizard_first_run 0 0
+
+    grep -qx -- "--verify" "$BATS_TEST_TMPDIR/backup-calls"
+    [[ "$output" == *"The first backup is verified"* ]]
+}
+
+@test "wizard: a first backup that does not verify is reported as an error" {
+    _wizard_first_run 0 1
+
+    [[ "$output" == *"could NOT be verified"* ]]
+    [[ "$output" != *"The first backup is verified"* ]]
+}
+
+@test "wizard: a failed first backup is not verified" {
+    _wizard_first_run 1 0
+
+    ! grep -qx -- "--verify" "$BATS_TEST_TMPDIR/backup-calls"
+}
+
+@test "wizard: skipping the first backup says that no backup exists yet" {
+    _wizard_first_run 0 0 3
+
+    [[ "$output" == *"No backup exists yet"* ]]
+    [ ! -e "$BATS_TEST_TMPDIR/backup-calls" ]
+}
+
+@test "update: the step works under an older setup.sh and schedules the missed-run check" {
+    command -v python3 >/dev/null 2>&1 || skip "needs python3"
+    CONFIG="$BATS_TEST_TMPDIR/config.sh"
+    cp "$PABS_DIR/config.template.sh" "$CONFIG"
+    # What a setup.sh from before 3.7 loaded before it called _step_update.
+    source "$PABS_DIR/src/setup/ui.sh"
+    source "$PABS_DIR/src/setup/config_editor.sh"
+    source "$PABS_DIR/src/setup/steps/update.sh"
+    JUMP_STEP=""; AUTO_YES=true
+    BACKUP_SCRIPT=/opt/pabs/backup.sh
+    STATUS_SCRIPT=/opt/pabs/pabs-status.sh
+    CRONTAB="$BATS_TEST_TMPDIR/crontab"
+    echo "0 3 * * 0  bash /opt/pabs/backup.sh >> /var/log/pabs-cron.log 2>&1" > "$CRONTAB"
+    crontab() {
+        if [[ "$1" == -l ]]; then cat "$CRONTAB"; return; fi
+        local content
+        content=$(cat)
+        printf '%s\n' "$content" > "$CRONTAB"
+    }
+
+    run _step_update
+
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"command not found"* ]]
+    grep -qF "bash /opt/pabs/pabs-status.sh --alert-if-stale" "$CRONTAB"
+    grep -qF "0 3 * * 0  bash /opt/pabs/backup.sh" "$CRONTAB"
+}
+
+@test "update: no schedule is added on a host that has no backup schedule" {
+    command -v python3 >/dev/null 2>&1 || skip "needs python3"
+    CONFIG="$BATS_TEST_TMPDIR/config.sh"
+    cp "$PABS_DIR/config.template.sh" "$CONFIG"
+    source "$PABS_DIR/src/setup/ui.sh"
+    source "$PABS_DIR/src/setup/config_editor.sh"
+    source "$PABS_DIR/src/setup/steps/update.sh"
+    JUMP_STEP=""; AUTO_YES=true
+    BACKUP_SCRIPT=/opt/pabs/backup.sh
+    STATUS_SCRIPT=/opt/pabs/pabs-status.sh
+    CRONTAB="$BATS_TEST_TMPDIR/crontab"
+    : > "$CRONTAB"
+    crontab() { if [[ "$1" == -l ]]; then cat "$CRONTAB"; else cat > /dev/null; echo changed >> "$BATS_TEST_TMPDIR/crontab-writes"; fi; }
+
+    run _step_update
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$BATS_TEST_TMPDIR/crontab-writes" ]
+}

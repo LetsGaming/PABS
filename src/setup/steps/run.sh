@@ -40,6 +40,22 @@ _run_backup() {
     _ok "Backup complete"
 }
 
+# Runs the first full backup and proves that it can be read back.
+_run_first_backup() {
+    _run_backup "" || return 1
+    if bash "$BACKUP_SCRIPT" --verify 2>&1 | sed 's/^/  /'; [[ ${PIPESTATUS[0]} -eq 0 ]]; then
+        _ok "The first backup is verified: every file matches its checksum"
+    else
+        _err "The first backup could NOT be verified. Check the USB drive and the log"
+        return 1
+    fi
+}
+
+_no_first_backup() {
+    _warn "No backup exists yet. The first one runs on the schedule"
+    _dim "Run it now: bash $BACKUP_SCRIPT"
+}
+
 _step_run() {
     [[ -n "$JUMP_STEP" && "$JUMP_STEP" != "run" ]] && return
     _header "Step 7 of 7 — First Backup"
@@ -82,11 +98,13 @@ _step_run() {
                 full_default="n"
             fi
             if _ask_yn "Run full backup now?" "$full_default"; then
-                _run_backup ""
+                _run_first_backup || true
+            else
+                _no_first_backup
             fi
             ;;
-        2) _run_backup "" ;;
-        *) _info "Skipping first run"; _dim "Run manually: bash $BACKUP_SCRIPT" ;;
+        2) _run_first_backup || true ;;
+        *) _no_first_backup ;;
     esac
 
     echo ""
