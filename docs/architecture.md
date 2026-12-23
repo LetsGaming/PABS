@@ -45,6 +45,7 @@ backup.sh
 ├── restrict_backup_root       chmod 700 BACKUP_ROOT
 ├── acquire_lock               flock on LOCK_FILE; a second run is rejected with an alert
 ├── remove_interrupted_transfers   leftover <date>.tmp directories
+├── remove_staging_leftovers   staged trees and scratch folders of a killed run
 ├── check_local_stage_space    estimate + 20% margin; stops if too low
 ├── check_usb_space            same estimate; warns only
 ├── usb_health_quick_probe     ro-remount, dmesg, ext superblock; warns, never aborts
