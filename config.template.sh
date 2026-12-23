@@ -198,6 +198,11 @@ OFFSITE_ENGINE="archive"
 # sends an alert, and the earlier offsite copy stays.
 OFFSITE_RESET_WHEN_FULL="false"
 
+# restic engine only. After each upload PABS downloads this share of the data
+# in the repository, in percent, and compares it with its checksums. 0 checks
+# the structure only. The full check is: backup.sh --verify-offsite
+OFFSITE_CHECK_DATA_PERCENT=2
+
 # Extra rclone flags — bandwidth limit, parallel transfers, etc.
 # "--bwlimit 5M" caps upload at 5 MB/s to avoid saturating the uplink.
 RCLONE_EXTRA_OPTS="--bwlimit 5M"

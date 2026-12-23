@@ -28,6 +28,9 @@
 # Usage:
 #   ./backup.sh               — normal backup run
 #   ./backup.sh --dry-run     : preflight, section log and agent SSH check, no writes
+#   ./backup.sh --verify      : re-check the newest backup on the USB
+#   ./backup.sh --verify-offsite : restore the newest complete offsite snapshot
+#                               to scratch space and check it (restic engine)
 #   (schedule with cron: 0 3 * * 0 /path/to/pabs/backup.sh)
 # =============================================================================
 
@@ -51,19 +54,26 @@ normalize_path
 DRY_RUN=false
 VERIFY_MODE=false
 VERIFY_TARGET=""
+VERIFY_OFFSITE=false
 for arg in "$@"; do
     case "$arg" in
         --dry-run) DRY_RUN=true ;;
+        --verify-offsite) VERIFY_OFFSITE=true ;;
         --verify)  VERIFY_MODE=true ;;
         --verify=*) VERIFY_MODE=true; VERIFY_TARGET="${arg#*=}" ;;
         --help|-h)
-            echo "Usage: $0 [--dry-run] [--verify[=BACKUP_DIR]]"
+            echo "Usage: $0 [--dry-run] [--verify[=BACKUP_DIR]] [--verify-offsite]"
             echo "  --dry-run  Run preflight checks and log what would be backed up."
             echo "             Writes nothing and sends no alerts. Checks that each"
             echo "             VM agent host answers over SSH (exit 1 if one does not)."
             echo "  --verify   Verify the MANIFEST.sha256 of the latest backup on USB"
             echo "             (or of =BACKUP_DIR if given) without running a backup."
             echo "             Exit: 0 = all checksums OK, 1 = failure/corruption."
+            echo "  --verify-offsite"
+            echo "             Restore the newest complete offsite snapshot into the staging"
+            echo "             area, compare every file with its checksum, and remove it."
+            echo "             Needs OFFSITE_ENGINE=restic. Sends an alert on failure."
+            echo "             Exit: 0 = the snapshot restores and matches, 1 = it does not."
             exit 0
             ;;
         *) echo "Unknown argument: $arg"; exit 1 ;;
@@ -164,6 +174,16 @@ fi
 
 [[ "$DRY_RUN" == "true" ]] && log "======== DRY-RUN MODE — no writes will occur ========"
 maybe_run "acquire lock $LOCK_FILE" acquire_lock
+
+# --verify-offsite: prove that the offsite copy restores, then exit. It holds
+# the lock, because a backup run removes snapshots.
+if [[ "$VERIFY_OFFSITE" == "true" ]]; then
+    verify_rc=0
+    offsite_restic_verify || verify_rc=1
+    release_lock
+    trap - ERR EXIT
+    exit "$verify_rc"
+fi
 maybe_run "remove interrupted USB transfers" remove_interrupted_transfers
 maybe_run "remove staging leftovers" remove_staging_leftovers
 
