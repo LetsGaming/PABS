@@ -102,11 +102,24 @@ phase_table() {
     log "$(printf '  %-14s %6ss' total "$(_phase_now)")"
 }
 
+# Prints TEXT as a JSON string.
+_json_string() {
+    local s
+    s=$(printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037')
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//$'\n'/\\n}
+    s=${s//$'\t'/\\t}
+    s=${s//$'\r'/\\r}
+    printf '"%s"' "$s"
+}
+
 # write_run_summary DIR RESULT
 # RUN-SUMMARY.json is written after the manifest, so the manifest does not
-# list it and --verify does not cover it.
+# list it and --verify does not cover it. pabs-status.sh reads the notices,
+# one per line.
 write_run_summary() {
-    local dir="$1" result="$2" i sep=""
+    local dir="$1" result="$2" i sep="" notice
     {
         printf '{\n'
         printf '  "version": "%s",\n' "$SCRIPT_VERSION"
@@ -118,6 +131,13 @@ write_run_summary() {
         printf '  "phases": ['
         for (( i = 0; i < ${#PHASE_NAMES[@]}; i++ )); do
             printf '%s\n    {"name": "%s", "seconds": %d}' "$sep" "${PHASE_NAMES[$i]}" "${PHASE_SECS[$i]}"
+            sep=","
+        done
+        printf '\n  ],\n'
+        printf '  "notices": ['
+        sep=""
+        for notice in ${RUN_NOTICES[@]+"${RUN_NOTICES[@]}"}; do
+            printf '%s\n    %s' "$sep" "$(_json_string "$notice")"
             sep=","
         done
         printf '\n  ]\n}\n'

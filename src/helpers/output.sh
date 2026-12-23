@@ -577,7 +577,49 @@ EOF
     # PABS uploads each backup as a SINGLE archive file (not a directory tree):
     #   <DATE>.tar.zst        plain
     #   <DATE>.tar.zst.gpg    GPG symmetric (AES-256) when a passphrase is set
-    if [[ -n "${RCLONE_REMOTE:-}" ]]; then
+    if [[ -n "${RCLONE_REMOTE:-}" && "${OFFSITE_ENGINE:-archive}" == "restic" ]]; then
+        cat >> "$dest" << EOF
+
+---
+
+## Recovering from offsite (if USB is lost or unavailable)
+
+> The offsite copy is a restic repository at \`${RCLONE_REMOTE%/}/restic\`. It is
+> encrypted with your \`RCLONE_ENCRYPTION_PASSWORD\`. Retrieve that passphrase
+> from your password manager before you start. Without it the data is lost.
+
+### Step 1: install the tools and configure the remote
+\`\`\`bash
+apt install rclone restic
+rclone config  # re-configure the same remote name used on the original host
+\`\`\`
+
+### Step 2: list the backups and restore one
+\`\`\`bash
+# restic asks for the passphrase.
+restic -r "rclone:${RCLONE_REMOTE%/}/restic" snapshots
+
+# The newest complete backup. For another one, use its ID in place of "latest".
+mkdir -p /mnt/restore
+restic -r "rclone:${RCLONE_REMOTE%/}/restic" restore latest --tag complete --target /mnt/restore
+\`\`\`
+
+### Step 3: verify and restore
+\`\`\`bash
+cd /mnt/restore
+sha256sum --quiet --check OFFSITE-MANIFEST.sha256
+chmod +x proxmox-restore.sh
+./proxmox-restore.sh
+\`\`\`
+
+The layout is that of the USB backup, with one difference. A bundle in
+\`vm-agents/<label>/\` that was a \`.tar.zst\` file is a folder here, named
+\`<bundle>.tar.zst.unpacked\`, and it holds the files of the bundle directly.
+A \`.tar.zst\` archive inside a bundle is a plain \`.tar\`. The file
+\`MANIFEST.sha256\` lists the files of the USB backup, so use
+\`OFFSITE-MANIFEST.sha256\` to check this copy.
+EOF
+    elif [[ -n "${RCLONE_REMOTE:-}" ]]; then
         local _enc_method _is_encrypted="false"
         _enc_method=$(offsite_encryption_mode)
         if [[ "$_enc_method" != "none" ]]; then
