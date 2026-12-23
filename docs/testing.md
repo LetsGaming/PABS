@@ -44,12 +44,21 @@ The test names describe each case. The main areas:
 - backup rotation, completeness, space purge, interrupted and failed transfers
 - manifest generation and verification
 - preflight checks: drive identity, dependencies, staging ownership, dry run, lock
-- offsite upload, encryption, pruning
+- offsite upload, encryption, pruning, and the restic engine against a local folder as the remote
+- the missed-run alert, the offsite restore check and the status overview
 - alerts
 - agent staging, notices, bundle pull, timeouts and cleanup
 - Docker, Home Assistant, Minecraft and generic handlers
 - config editing, agent install and update, setup wizard steps
 - the generated restore script and recovery playbook
+
+## Fault injection
+
+The tests named `fault: ...` start from one good backup on the USB and in a restic repository. A second run then fails at one step, or is killed there with `SIGKILL`. After that, each test checks that a complete backup still verifies on the USB, that a complete snapshot still restores from the remote and matches its checksums, and that the next normal run works and leaves nothing behind. They need `restic` and `rclone`, and are skipped without them.
+
+## End-to-end install
+
+`tests/e2e-install.sh` sets PABS up on the machine it runs on: packages, `/opt/pabs`, a mounted ext4 image as the backup drive, root's crontab. It then runs the wizard steps, the first backup, the offsite restore check and the status check. CI runs it on a fresh runner. It refuses to start unless `PABS_E2E_THROWAWAY=yes` is set. Do not run it on a real host.
 
 ## What is not tested
 
