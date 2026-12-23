@@ -181,6 +181,23 @@ BACKUP_ZFS="true"
 # Leave empty to disable offsite sync entirely.
 RCLONE_REMOTE=""
 
+# How the backup goes offsite.
+#   "archive"  One archive per backup, <DATE>.tar.zst or <DATE>.tar.zst.gpg.
+#              Every run uploads everything.
+#   "restic"   A restic repository in <RCLONE_REMOTE>/restic. A run uploads only
+#              the data that changed, and older data is removed only after the
+#              new upload is verified. Needs: apt install restic, and
+#              RCLONE_ENCRYPTION_PASSWORD (restic always encrypts). It does not
+#              work with RCLONE_ENCRYPTION_METHOD="gpg-key".
+OFFSITE_ENGINE="archive"
+
+# restic engine only, for a remote too small for the old data plus the change.
+# When "true", and the upload of a complete backup does not fit, PABS removes
+# the offsite repository BEFORE the upload. There is then no offsite copy while
+# the upload runs, or after it fails. When "false", such a run uploads nothing,
+# sends an alert, and the earlier offsite copy stays.
+OFFSITE_RESET_WHEN_FULL="false"
+
 # Extra rclone flags — bandwidth limit, parallel transfers, etc.
 # "--bwlimit 5M" caps upload at 5 MB/s to avoid saturating the uplink.
 RCLONE_EXTRA_OPTS="--bwlimit 5M"

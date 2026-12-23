@@ -15,6 +15,9 @@
 # one file in, one file out.
 # =============================================================================
 
+# shellcheck source=src/lib/offsite_restic.sh
+source "${BASH_SOURCE[0]%/*}/offsite_restic.sh"
+
 # ---------------------------------------------------------------------------
 # offsite_encryption_mode
 # Prints none, symmetric or gpg-key: what offsite_sync does with this config.
@@ -314,6 +317,11 @@ _offsite_write_archive() {
 # ---------------------------------------------------------------------------
 offsite_sync() {
     [[ -z "${RCLONE_REMOTE:-}" ]] && return 0
+
+    if [[ "$(offsite_engine)" == "restic" ]]; then
+        offsite_restic_sync
+        return 0
+    fi
 
     if ! command -v rclone &>/dev/null; then
         log_warn "RCLONE_REMOTE is set but rclone is not installed — skipping offsite sync"

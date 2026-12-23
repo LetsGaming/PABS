@@ -108,6 +108,27 @@ validate_config() {
         fi
     fi
 
+    # --- Offsite engine ---
+    case "${OFFSITE_ENGINE:-archive}" in
+        archive) ;;
+        restic)
+            if [[ -n "${RCLONE_REMOTE:-}" ]]; then
+                if [[ "${RCLONE_ENCRYPTION_METHOD:-}" == "gpg-key" ]]; then
+                    log_err "OFFSITE_ENGINE=restic cannot use RCLONE_ENCRYPTION_METHOD=gpg-key. Use OFFSITE_ENGINE=archive for public-key encryption"
+                    : $(( errors++ ))
+                elif [[ -z "${RCLONE_ENCRYPTION_PASSWORD:-}" ]]; then
+                    log_err "OFFSITE_ENGINE=restic needs RCLONE_ENCRYPTION_PASSWORD, restic always encrypts"
+                    : $(( errors++ ))
+                fi
+            fi
+            ;;
+        *) log_err "OFFSITE_ENGINE must be 'archive' or 'restic' (got '${OFFSITE_ENGINE:-}')"; : $(( errors++ )) ;;
+    esac
+    case "${OFFSITE_RESET_WHEN_FULL:-false}" in
+        true|false) ;;
+        *) log_err "OFFSITE_RESET_WHEN_FULL must be 'true' or 'false' (got '${OFFSITE_RESET_WHEN_FULL:-}')"; : $(( errors++ )) ;;
+    esac
+
     # --- VM_AGENTS entries: shape + label charset ---
     if [[ -n "${VM_AGENTS[*]:-}" ]]; then
         local seen_labels=" "
