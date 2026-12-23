@@ -3323,3 +3323,33 @@ _sandbox_snapshots() {
     grep -q "FAILED" "$SB_ALERTS"
     [ -z "$(find "$SB_STAGE" -maxdepth 1 -name '.tmp-*')" ]
 }
+
+# Runs the Minecraft agent on one weekly archive. Extra environment in $1.
+_mc_agent_bundle() {
+    [ "$(id -u)" -eq 0 ] || skip "the agent runs as root"
+    command -v zstd >/dev/null || skip "needs zstd"
+    base="$BATS_TEST_TMPDIR/stage"
+    weekly="$BATS_TEST_TMPDIR/backups/server/archives/weekly"
+    mkdir -p "$base" "$weekly"
+    echo world > "$weekly/minecraft_backup_test.tar.zst"
+    export PABS_AGENT_ETC_CONFIG="$BATS_TEST_TMPDIR/agent-config" PABS_LEFTOVER_DIRS="$base"
+    run env AGENT_STAGE_BASE="$base" PABS_TYPE="minecraft" MINECRAFT_BASE="$BATS_TEST_TMPDIR/backups" \
+        MC_MIN_AGE_MINUTES=0 "$@" \
+        bash -c "bash '$PABS_DIR/src/vm-agent/agent.sh' --bundle-output /tmp/pabs-bundle-test 2>/dev/null"
+}
+
+@test "agent minecraft: MC_ARCHIVES_RSYNCABLE=true writes a plain tar that holds the archive unchanged" {
+    _mc_agent_bundle MC_ARCHIVES_RSYNCABLE=true
+
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "$base/pabs-bundle-test.tar" ]
+    [ "$(tar -xOf "$base/pabs-bundle-test.tar" ./minecraft/server/archives/minecraft_backup_test.tar.zst)" = world ]
+    [ -z "$(find "$base" -maxdepth 1 -name '*.tmp')" ]
+}
+
+@test "agent minecraft: without the setting the bundle stays a .tar.zst" {
+    _mc_agent_bundle
+
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "$base/pabs-bundle-test.tar.zst" ]
+}
