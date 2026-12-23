@@ -91,7 +91,7 @@ _cleanup() {
     # A type handler defines this to undo what it changed on the system.
     if declare -F handler_cleanup >/dev/null; then handler_cleanup; fi
     if [[ -n "$STAGE_DIR" && -d "$STAGE_DIR" ]]; then rm -rf "$STAGE_DIR"; fi
-    if [[ -n "$BUNDLE_TMP" ]]; then rm -f "$BUNDLE_TMP"; fi
+    if [[ -n "$BUNDLE_TMP" ]]; then rm -rf "$BUNDLE_TMP"; fi
 }
 trap _cleanup EXIT
 # Without these a signal ends bash and the EXIT trap may not run.
@@ -279,16 +279,30 @@ load_type_handler() {
 # SIDECAR  (what travels next to a prebuilt bundle)
 # -----------------------------------------------------------------------------
 
+# make_bundle_tmp FINAL: sets BUNDLE_TMP to a new private folder next to FINAL.
+# The bundle lands in a folder other users can write to, so a file that is
+# still being written sits in a folder only root can enter, not at a path
+# others can predict.
+make_bundle_tmp() {
+    BUNDLE_TMP=$(mktemp -d "${1%/*}/pabs-agent-XXXXXX")
+}
+
+# publish_bundle FINAL: moves the finished file out of BUNDLE_TMP to FINAL.
+publish_bundle() {
+    mv "$BUNDLE_TMP/out" "$1" || return 1
+    rmdir "$BUNDLE_TMP"
+    BUNDLE_TMP=""
+}
+
 # Compresses the staging tree into $1, in the format its extension names.
 write_sidecar() {
-    local tmp="$1.tmp"
-    BUNDLE_TMP="$tmp"
+    make_bundle_tmp "$1" || return 1
     if [[ "$1" == *.zst ]]; then
-        ( set -o noclobber; tar -C "$STAGE_DIR" -cf - . | zstd -q -T0 > "$tmp" ) || return 1
+        tar -C "$STAGE_DIR" -cf - . | zstd -q -T0 > "$BUNDLE_TMP/out" || return 1
     else
-        ( set -o noclobber; tar -C "$STAGE_DIR" -czf - . > "$tmp" ) || return 1
+        tar -C "$STAGE_DIR" -czf "$BUNDLE_TMP/out" . || return 1
     fi
-    mv "$tmp" "$1"
+    publish_bundle "$1"
 }
 
 # -----------------------------------------------------------------------------
@@ -573,24 +587,18 @@ Kernel:   $(uname -r)
     else
         # Handler populated $STAGE_DIR. A handler whose data is compressed
         # already sets AGENT_BUNDLE_PLAIN_TAR, and the bundle is a plain tar.
-        # The bundle is built in a folder other users can write to. noclobber
-        # makes the shell create the file itself, so it fails on a file or a
-        # link that is already at that path.
-        local bundle_tmp
         if [[ -n "${AGENT_BUNDLE_PLAIN_TAR:-}" ]]; then
             final_path="${output_path}.tar"
             log "Writing bundle (not compressed again)..."
-            bundle_tmp="${final_path}.tmp"
-            BUNDLE_TMP="$bundle_tmp"
-            ( set -o noclobber; tar -C "$STAGE_DIR" -cf - . > "$bundle_tmp" )
+            make_bundle_tmp "$final_path"
+            tar -C "$STAGE_DIR" -cf "$BUNDLE_TMP/out" .
         else
             final_path="${output_path}.tar.zst"
             log "Compressing bundle..."
-            bundle_tmp="${final_path}.tmp"
-            BUNDLE_TMP="$bundle_tmp"
-            ( set -o noclobber; tar -C "$STAGE_DIR" -cf - . | zstd -q -T0 > "$bundle_tmp" )
+            make_bundle_tmp "$final_path"
+            tar -C "$STAGE_DIR" -cf - . | zstd -q -T0 > "$BUNDLE_TMP/out"
         fi
-        mv "$bundle_tmp" "$final_path"
+        publish_bundle "$final_path"
         log "Bundle written: $final_path"
         meta_path=""
     fi

@@ -3514,3 +3514,32 @@ _restic_bundle_from() {
 
     [ -d "$SB_STAGE/.tmp-2025-01-01_03-00-00" ]
 }
+
+@test "offsite restic: a bundle whose files expand past the budget goes offsite packed" {
+    _restic_run
+    local sparse="$BATS_TEST_TMPDIR/sparse"
+    mkdir -p "$sparse"
+    truncate -s 50M "$sparse/hole.img"
+    rm -f "$STAGE_DIR/vm-agents/web/"*.tar.zst
+    tar --sparse -C "$sparse" -cf - . | zstd -q -o "$STAGE_DIR/vm-agents/web/pabs-bundle-web-$DATE.tar.zst"
+    _offsite_unpack_budget() { echo 1000000; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    _restic_cli restore latest --target "$BATS_TEST_TMPDIR/restored" >/dev/null
+    [ -f "$BATS_TEST_TMPDIR/restored/vm-agents/web/pabs-bundle-web-$DATE.tar.zst" ]
+    grep -q "WARN: .*stays packed" "$BATS_TEST_TMPDIR/out"
+}
+
+@test "agent: a file planted at the old temporary path does not stop the bundle" {
+    [ "$(id -u)" -eq 0 ] || skip "the agent runs as root"
+    mkdir -p "$BATS_TEST_TMPDIR/stage"
+    echo planted > "$BATS_TEST_TMPDIR/stage/pabs-bundle-test.tar.zst.tmp"
+
+    _mc_agent_bundle
+
+    [ "$status" -eq 0 ]
+    [ -s "$base/pabs-bundle-test.tar.zst" ]
+    [ "$(cat "$BATS_TEST_TMPDIR/stage/pabs-bundle-test.tar.zst.tmp")" = planted ]
+    [ -z "$(find "$base" -maxdepth 1 -name 'pabs-agent-*')" ]
+}
