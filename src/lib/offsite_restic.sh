@@ -146,6 +146,17 @@ _offsite_unpacked_size() {
     echo "$size"
 }
 
+# The larger of what DIR takes on the disk and what its files hold, in bytes.
+_offsite_tree_bytes() {
+    local apparent disk
+    apparent=$(du -sb "$1" 2>/dev/null | cut -f1)
+    disk=$(du -sk "$1" 2>/dev/null | cut -f1)
+    [[ "$apparent" =~ ^[0-9]+$ ]] || apparent=0
+    [[ "$disk" =~ ^[0-9]+$ ]] || disk=0
+    disk=$(( disk * 1024 ))
+    echo $(( apparent > disk ? apparent : disk ))
+}
+
 # _offsite_unpack_bundle BUNDLE SCRATCH
 # Replaces BUNDLE by BUNDLE.unpacked. The guest made the bundle, so nothing in
 # it is trusted: the work happens in SCRATCH, no more than the budget is
@@ -154,7 +165,7 @@ _offsite_unpacked_size() {
 # its place, so a link planted there is never followed.
 _offsite_unpack_bundle() {
     local bundle="$1" scratch="$2"
-    local work="$scratch/bundle" tmp="$scratch/inner" inner dest size
+    local work="$scratch/bundle" tmp="$scratch/inner" inner dest size used
 
     rm -rf "$work" "$tmp"
     mkdir "$work" || return 0
@@ -166,7 +177,15 @@ _offsite_unpack_bundle() {
         log_warn "Offsite: ${bundle##*/} cannot be unpacked within the staging space, it stays packed"
         return 0
     fi
-    _OFFSITE_UNPACK_LEFT=$(( _OFFSITE_UNPACK_LEFT - size ))
+    # Many small files take more room than the stream, and a file with holes
+    # is larger to read than it is on the disk. Both count.
+    used=$(_offsite_tree_bytes "$work")
+    if (( used > _OFFSITE_UNPACK_LEFT )); then
+        rm -rf "$work"
+        log_warn "Offsite: ${bundle##*/} unpacks to more than the staging space allows, it stays packed"
+        return 0
+    fi
+    _OFFSITE_UNPACK_LEFT=$(( _OFFSITE_UNPACK_LEFT - used ))
 
     while IFS= read -r -d '' inner; do
         dest="${inner%.zst}"
