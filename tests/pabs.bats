@@ -3487,3 +3487,30 @@ _restic_bundle_from() {
 
     [ ! -e "$BATS_TEST_TMPDIR/planted" ]
 }
+
+@test "backup.sh: removes the staging leftovers of a killed run, and nothing else" {
+    make_sandbox
+    mkdir -p "$SB_STAGE/.tmp-2025-01-01_03-00-00/etc" "$SB_STAGE/.offsite-unpack-2025-01-01_03-00-00" \
+             "$SB_STAGE/.restic-probe-2025-01-01_03-00-00" "$SB_STAGE/.restic-cache" "$SB_STAGE/notes"
+    touch "$SB_STAGE/.pabs-agent-notices-2025-01-01_03-00-00"
+
+    run_backup
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$SB_STAGE/.tmp-2025-01-01_03-00-00" ]
+    [ ! -e "$SB_STAGE/.offsite-unpack-2025-01-01_03-00-00" ]
+    [ ! -e "$SB_STAGE/.restic-probe-2025-01-01_03-00-00" ]
+    [ ! -e "$SB_STAGE/.pabs-agent-notices-2025-01-01_03-00-00" ]
+    [ -d "$SB_STAGE/.restic-cache" ]
+    [ -d "$SB_STAGE/notes" ]
+    [[ "$output" == *"Removing staging leftover"* ]]
+}
+
+@test "backup.sh: --dry-run leaves staging leftovers alone" {
+    make_sandbox
+    mkdir -p "$SB_STAGE/.tmp-2025-01-01_03-00-00"
+
+    run_backup --dry-run
+
+    [ -d "$SB_STAGE/.tmp-2025-01-01_03-00-00" ]
+}

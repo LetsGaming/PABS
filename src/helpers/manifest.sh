@@ -128,6 +128,20 @@ remove_interrupted_transfers() {
     done < <(list_interrupted_transfers "$BACKUP_ROOT")
 }
 
+# Removes what a killed run left in the staging area. The lock is held, so
+# none of it belongs to a run that is still alive.
+remove_staging_leftovers() {
+    local d='[0-9][0-9]' item
+    local stamp="$d$d-$d-${d}_$d-$d-$d"
+    while IFS= read -r -d '' item; do
+        log_warn "Removing staging leftover: $item"
+        rm -rf "$item"
+    done < <(find "$LOCAL_STAGE_BASE" -mindepth 1 -maxdepth 1 \
+                \( -name ".tmp-$stamp" -o -name ".offsite-unpack-$stamp" \
+                   -o -name ".restic-probe-$stamp" -o -name ".pabs-agent-notices-$stamp" \) \
+                -print0 2>/dev/null)
+}
+
 # -----------------------------------------------------------------------------
 # ROTATION
 # Removes the oldest completed backup directories once we exceed KEEP_BACKUPS.

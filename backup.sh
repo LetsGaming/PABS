@@ -165,6 +165,7 @@ fi
 [[ "$DRY_RUN" == "true" ]] && log "======== DRY-RUN MODE — no writes will occur ========"
 maybe_run "acquire lock $LOCK_FILE" acquire_lock
 maybe_run "remove interrupted USB transfers" remove_interrupted_transfers
+maybe_run "remove staging leftovers" remove_staging_leftovers
 
 log "========================================"
 log "PABS backup started — $DATE"
