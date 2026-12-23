@@ -253,7 +253,9 @@ elif [[ "$(offsite_engine)" == "restic" ]]; then
         _fail "Remote unreachable: $RCLONE_REMOTE"
     else
         _ok "Remote reachable: $RCLONE_REMOTE"
-        if snapshot_ids=$(_offsite_restic_ids pabs); then
+        # Before the first backup the log folder does not exist, and the
+        # helper cannot append to the log.
+        if snapshot_ids=$(_offsite_restic_ids pabs 2>/dev/null); then
             snapshot_count=$(grep -c . <<< "$snapshot_ids" || true)
             repo_bytes=$(_offsite_restic_repo_bytes)
             _ok "Repository: ${snapshot_count} snapshot(s), $(_bytes_to_gb "${repo_bytes:-0}")GB used"

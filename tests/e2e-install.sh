@@ -39,7 +39,9 @@ tar -C "$REPO" --exclude=.git --exclude=config.sh -cf - . | tar -xf - -C "$PABS"
 find "$PABS" -type f \( -name '*.sh' -o -name '*.bash' \) -exec sed -i 's/\r$//' {} +
 
 step "Create and mount the backup drive"
-truncate -s 400M "$IMAGE"
+# Sparse, so it takes only what the backups use. A CI runner holds several
+# hundred MB in /etc and /usr/local/bin.
+truncate -s 6G "$IMAGE"
 mkfs.ext4 -q -F "$IMAGE"
 mkdir -p "$MOUNT" "$REMOTE"
 mountpoint -q "$MOUNT" || mount -o loop "$IMAGE" "$MOUNT"
@@ -47,6 +49,7 @@ UUID=$(blkid -s UUID -o value "$IMAGE")
 [[ -n "$UUID" ]] || fail "the drive has no UUID"
 # PABS reads the UUID of the mounted drive with lsblk. In a container without
 # udev, lsblk reports none, and the drive check cannot be part of the run.
+udevadm settle 2>/dev/null || true
 if ! lsblk -nso UUID "$(findmnt -n -o SOURCE "$MOUNT")" 2>/dev/null | grep -qi "$UUID"; then
     echo "NOTE: lsblk reports no UUID here. The run continues without TARGET_UUID."
     UUID=""

@@ -3578,6 +3578,7 @@ _restic_bundle_from() {
     run bash "$SB/app/pabs-status.sh"
 
     [[ "$output" == *"No verified complete upload is recorded"* ]]
+    [[ "$output" != *"No such file or directory"* ]]
 }
 
 @test "offsite restic: hard links count once per name in the unpack limit" {
