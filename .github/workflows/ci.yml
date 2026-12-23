@@ -31,3 +31,13 @@ jobs:
       # Tests of paths that need root are skipped in the step above.
       - name: Run BATS test suite as root
         run: sudo bats tests/pabs.bats
+
+  # Sets PABS up on the runner through the wizard steps, with an ext4 image as
+  # the backup drive and a local folder as the remote, and checks the result.
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: End-to-end install
+        run: sudo PABS_E2E_THROWAWAY=yes bash tests/e2e-install.sh
