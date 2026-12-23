@@ -289,7 +289,9 @@ make_bundle_tmp() {
 
 # publish_bundle FINAL: moves the finished file out of BUNDLE_TMP to FINAL.
 publish_bundle() {
-    mv "$BUNDLE_TMP/out" "$1" || return 1
+    # A folder at the final path would take the file into it.
+    [[ ! -d "$1" ]] || return 1
+    mv -T "$BUNDLE_TMP/out" "$1" || return 1
     rmdir "$BUNDLE_TMP"
     BUNDLE_TMP=""
 }

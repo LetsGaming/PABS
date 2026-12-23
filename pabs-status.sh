@@ -217,6 +217,33 @@ if [[ -z "${RCLONE_REMOTE:-}" ]]; then
     _warn "RCLONE_REMOTE not configured — no offsite backup (3-2-1 incomplete)"
 elif ! command -v rclone &>/dev/null; then
     _fail "RCLONE_REMOTE is set but rclone is not installed (apt install rclone)"
+elif [[ "$(offsite_engine)" == "restic" ]]; then
+    _ok "Engine: restic (uploads only changed data, always encrypted)"
+    restic_problem=$(offsite_restic_problem)
+    if [[ -n "$restic_problem" ]]; then
+        _fail "$restic_problem. Uploads are skipped"
+    elif ! rclone lsd "$RCLONE_REMOTE" --max-depth 1 &>/dev/null; then
+        _fail "Remote unreachable: $RCLONE_REMOTE"
+    else
+        _ok "Remote reachable: $RCLONE_REMOTE"
+        if snapshot_ids=$(_offsite_restic_ids pabs); then
+            snapshot_count=$(grep -c . <<< "$snapshot_ids" || true)
+            repo_bytes=$(_offsite_restic_repo_bytes)
+            _ok "Repository: ${snapshot_count} snapshot(s), $(_bytes_to_gb "${repo_bytes:-0}")GB used"
+        else
+            _warn "Repository: cannot be read yet (no upload so far, or a wrong passphrase)"
+        fi
+        free_bytes=$(_offsite_free_bytes)
+        [[ -z "$free_bytes" ]] || _ok "Remote free: $(_bytes_to_gb "$free_bytes")GB"
+        if [[ -s "$BACKUP_ROOT/.offsite-last-complete" ]]; then
+            last_upload=$(< "$BACKUP_ROOT/.offsite-last-complete")
+            _ok "Last verified complete upload: ${last_upload%.restic}"
+        else
+            _warn "No verified complete upload is recorded"
+        fi
+        [[ "${OFFSITE_RESET_WHEN_FULL:-false}" != "true" ]] \
+            || _warn "OFFSITE_RESET_WHEN_FULL=true: a run that does not fit removes the offsite copy before its upload"
+    fi
 else
     # Encryption status
     enc_mode=$(offsite_encryption_mode)

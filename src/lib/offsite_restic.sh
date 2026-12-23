@@ -146,15 +146,27 @@ _offsite_unpacked_size() {
     echo "$size"
 }
 
-# The larger of what DIR takes on the disk and what its files hold, in bytes.
-_offsite_tree_bytes() {
+# _offsite_tree_fits DIR: true when DIR is within the budget that is left, and
+# then _OFFSITE_TREE_BYTES holds its size. The size is the larger of what DIR
+# takes on the disk and what its files hold, with every hard link counted. A
+# size that cannot be read, or that is too long for shell arithmetic, does
+# not fit.
+_offsite_tree_fits() {
     local apparent disk
-    apparent=$(du -sb "$1" 2>/dev/null | cut -f1)
-    disk=$(du -sk "$1" 2>/dev/null | cut -f1)
-    [[ "$apparent" =~ ^[0-9]+$ ]] || apparent=0
-    [[ "$disk" =~ ^[0-9]+$ ]] || disk=0
+    apparent=$(du -sbl "$1" 2>/dev/null | cut -f1) || return 1
+    disk=$(du -sk "$1" 2>/dev/null | cut -f1) || return 1
+    [[ "$apparent" =~ ^[0-9]{1,18}$ && "$disk" =~ ^[0-9]{1,15}$ ]] || return 1
     disk=$(( disk * 1024 ))
-    echo $(( apparent > disk ? apparent : disk ))
+    _OFFSITE_TREE_BYTES=$(( apparent > disk ? apparent : disk ))
+    (( _OFFSITE_TREE_BYTES <= _OFFSITE_UNPACK_LEFT ))
+}
+
+# Entries in the tar stream of a compressed bundle, or nothing on failure.
+_offsite_entry_count() {
+    (
+        set -o pipefail
+        zstd -dqc -- "$1" 2>>"$LOG" | tar -t 2>>"$LOG" | wc -l
+    ) || true
 }
 
 # _offsite_unpack_bundle BUNDLE SCRATCH
@@ -165,27 +177,29 @@ _offsite_tree_bytes() {
 # its place, so a link planted there is never followed.
 _offsite_unpack_bundle() {
     local bundle="$1" scratch="$2"
-    local work="$scratch/bundle" tmp="$scratch/inner" inner dest size used
+    local work="$scratch/bundle" tmp="$scratch/inner" inner dest size entries
 
     rm -rf "$work" "$tmp"
     mkdir "$work" || return 0
     # tar reports no error for a stream that was cut off, so the size is
     # measured first and the stream is then unpacked whole.
+    # Every entry takes at least one block on the disk, however small it is.
     size=$(_offsite_unpacked_size "$bundle")
-    if [[ -z "$size" ]] || ! zstd -dqc -- "$bundle" 2>>"$LOG" | tar -xf - -C "$work" 2>>"$LOG"; then
+    entries=""
+    [[ -z "$size" ]] || entries=$(_offsite_entry_count "$bundle")
+    if [[ ! "$entries" =~ ^[0-9]{1,12}$ ]] || (( size + entries * 4096 > _OFFSITE_UNPACK_LEFT )) \
+            || ! zstd -dqc -- "$bundle" 2>>"$LOG" | tar -xf - -C "$work" 2>>"$LOG"; then
         rm -rf "$work"
         log_warn "Offsite: ${bundle##*/} cannot be unpacked within the staging space, it stays packed"
         return 0
     fi
-    # Many small files take more room than the stream, and a file with holes
-    # is larger to read than it is on the disk. Both count.
-    used=$(_offsite_tree_bytes "$work")
-    if (( used > _OFFSITE_UNPACK_LEFT )); then
+    # A file with holes is larger to read than the stream that carried it.
+    if ! _offsite_tree_fits "$work"; then
         rm -rf "$work"
         log_warn "Offsite: ${bundle##*/} unpacks to more than the staging space allows, it stays packed"
         return 0
     fi
-    _OFFSITE_UNPACK_LEFT=$(( _OFFSITE_UNPACK_LEFT - used ))
+    _OFFSITE_UNPACK_LEFT=$(( _OFFSITE_UNPACK_LEFT - _OFFSITE_TREE_BYTES ))
 
     while IFS= read -r -d '' inner; do
         dest="${inner%.zst}"
