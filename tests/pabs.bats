@@ -3171,8 +3171,10 @@ _restic_snapshot_count() { _restic_cli snapshots --json | grep -o '"short_id"' |
     offsite_sync > /dev/null
     _restic_stage 2025-01-08_03-00-00 second
     OFFSITE_RESET_WHEN_FULL=true
+    OFFSITE_RESTIC_MARGIN_BYTES=0
     # Full until the repository is gone.
-    _offsite_free_bytes() { if [[ -e "$REMOTE/restic/snapshots" ]] && [[ -n "$(ls -A "$REMOTE/restic/snapshots")" ]]; then echo 10; else echo 999999999; fi; }
+    _offsite_free_bytes() { if [[ -n "$(ls -A "$REMOTE/restic/snapshots" 2>/dev/null)" ]]; then echo 10; else echo 999999999; fi; }
+    _offsite_restic_repo_bytes() { echo 999999999; }
 
     offsite_sync > "$BATS_TEST_TMPDIR/out"
 
@@ -3352,4 +3354,136 @@ _mc_agent_bundle() {
 
     [ "$status" -eq 0 ]
     [ "${lines[0]}" = "$base/pabs-bundle-test.tar.zst" ]
+}
+
+# Replaces the staged bundle with one built from the files in $1.
+_restic_bundle_from() {
+    rm -f "$STAGE_DIR/vm-agents/web/"*.tar.zst
+    tar -C "$1" -cf - . | zstd -q -o "$STAGE_DIR/vm-agents/web/pabs-bundle-web-$DATE.tar.zst"
+}
+
+@test "offsite restic: an inner archive never writes through a link the guest planted" {
+    _restic_run
+    local evil="$BATS_TEST_TMPDIR/evil"
+    mkdir -p "$evil/inner"
+    echo payload > "$evil/inner/f"
+    tar -C "$evil/inner" -cf - . | zstd -q -o "$evil/weekly.tar.zst"
+    rm -rf "$evil/inner"
+    ln -s "$BATS_TEST_TMPDIR/planted" "$evil/weekly.tar"
+    _restic_bundle_from "$evil"
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ ! -e "$BATS_TEST_TMPDIR/planted" ]
+    [ "$(_restic_snapshot_count)" -eq 1 ]
+}
+
+@test "offsite restic: a bundle that cannot be unpacked goes offsite packed, the others unpacked" {
+    _restic_run
+    mkdir -p "$STAGE_DIR/vm-agents/db"
+    echo "not zstd" > "$STAGE_DIR/vm-agents/db/pabs-bundle-db-$DATE.tar.zst"
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    _restic_cli restore latest --target "$BATS_TEST_TMPDIR/restored" >/dev/null
+    [ "$(cat "$BATS_TEST_TMPDIR/restored/vm-agents/db/pabs-bundle-db-$DATE.tar.zst")" = "not zstd" ]
+    [ -d "$BATS_TEST_TMPDIR/restored/vm-agents/web/pabs-bundle-web-$DATE.tar.zst.unpacked" ]
+    grep -q "WARN: .*stays packed" "$BATS_TEST_TMPDIR/out"
+    ( cd "$BATS_TEST_TMPDIR/restored" && sha256sum --quiet --check OFFSITE-MANIFEST.sha256 )
+}
+
+@test "offsite restic: a bundle that unpacks to more than the staging budget goes offsite packed" {
+    _restic_run
+    _offsite_unpack_budget() { echo 1000; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    _restic_cli restore latest --target "$BATS_TEST_TMPDIR/restored" >/dev/null
+    [ -f "$BATS_TEST_TMPDIR/restored/vm-agents/web/pabs-bundle-web-$DATE.tar.zst" ]
+    [ -z "$(find "$LOCAL_STAGE_BASE" -maxdepth 1 -name '.offsite-unpack*')" ]
+}
+
+@test "offsite restic: an inner archive past the budget stays compressed inside the unpacked bundle" {
+    _restic_run
+    # Room for the outer bundle, not for the 200 KB the inner archive holds.
+    _offsite_unpack_budget() { echo 100000; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    _restic_cli restore latest --target "$BATS_TEST_TMPDIR/restored" >/dev/null
+    local unpacked="$BATS_TEST_TMPDIR/restored/vm-agents/web/pabs-bundle-web-$DATE.tar.zst.unpacked"
+    [ -f "$unpacked/weekly.tar.zst" ]
+    [ ! -e "$unpacked/weekly.tar" ]
+}
+
+@test "offsite restic: when the snapshot list cannot be read, no snapshot is removed" {
+    _restic_run
+    offsite_sync > /dev/null
+    _restic_stage 2025-01-08_03-00-00 second
+    restic() {
+        if [[ " $* " == *" snapshots "* && " $* " == *"pabs,complete"* ]]; then return 1; fi
+        command restic "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f restic
+
+    [ "$(_restic_snapshot_count)" -eq 2 ]
+    grep -q "WARN: .*could not remove older snapshots" "$BATS_TEST_TMPDIR/out"
+}
+
+@test "offsite restic: the reset does not happen when the new backup cannot fit on the remote at all" {
+    _restic_run
+    offsite_sync > /dev/null
+    _restic_stage 2025-01-08_03-00-00 second
+    OFFSITE_RESET_WHEN_FULL=true
+    OFFSITE_RESTIC_MARGIN_BYTES=0
+    _offsite_free_bytes() { echo 10; }
+    _offsite_restic_repo_bytes() { echo 100; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    [ "$(_restic_snapshot_count)" -eq 1 ]
+    [ "$(cat "$BACKUP_ROOT/.offsite-last-complete")" = "2025-01-01_03-00-00.restic" ]
+    ! grep -q "Removing the offsite repository" "$BATS_TEST_TMPDIR/out"
+}
+
+@test "offsite restic: an upload that fails after the reset says that the offsite copy is gone" {
+    _restic_run
+    offsite_sync > /dev/null
+    _restic_stage 2025-01-08_03-00-00 second
+    OFFSITE_RESET_WHEN_FULL=true
+    OFFSITE_RESTIC_MARGIN_BYTES=0
+    _offsite_free_bytes() { if [[ -n "$(ls -A "$REMOTE/restic/snapshots" 2>/dev/null)" ]]; then echo 10; else echo 999999999; fi; }
+    _offsite_restic_repo_bytes() { echo 999999999; }
+    restic() {
+        if [[ " $* " == *" backup "* && " $* " != *" --dry-run "* && "$*" == *"$REMOTE"* ]]; then return 1; fi
+        command restic "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f restic
+
+    grep -q "ALERT: .*FAILED.*offsite copy was removed" "$BATS_TEST_TMPDIR/out"
+    [ ! -e "$BACKUP_ROOT/.offsite-last-complete" ]
+}
+
+@test "agent minecraft: the plain tar is never written through a link at its temporary path" {
+    [ "$(id -u)" -eq 0 ] || skip "the agent runs as root"
+    mkdir -p "$BATS_TEST_TMPDIR/stage"
+    ln -s "$BATS_TEST_TMPDIR/planted" "$BATS_TEST_TMPDIR/stage/pabs-bundle-test.tar.tmp"
+
+    _mc_agent_bundle MC_ARCHIVES_RSYNCABLE=true
+
+    [ ! -e "$BATS_TEST_TMPDIR/planted" ]
+}
+
+@test "agent: the compressed bundle is never written through a link at its temporary path" {
+    [ "$(id -u)" -eq 0 ] || skip "the agent runs as root"
+    mkdir -p "$BATS_TEST_TMPDIR/stage"
+    ln -s "$BATS_TEST_TMPDIR/planted" "$BATS_TEST_TMPDIR/stage/pabs-bundle-test.tar.zst.tmp"
+
+    _mc_agent_bundle
+
+    [ ! -e "$BATS_TEST_TMPDIR/planted" ]
 }

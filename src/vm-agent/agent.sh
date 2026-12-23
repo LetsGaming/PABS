@@ -284,9 +284,9 @@ write_sidecar() {
     local tmp="$1.tmp"
     BUNDLE_TMP="$tmp"
     if [[ "$1" == *.zst ]]; then
-        tar -C "$STAGE_DIR" -cf - . | zstd -q -T0 -o "$tmp" || return 1
+        ( set -o noclobber; tar -C "$STAGE_DIR" -cf - . | zstd -q -T0 > "$tmp" ) || return 1
     else
-        tar -C "$STAGE_DIR" -czf "$tmp" . || return 1
+        ( set -o noclobber; tar -C "$STAGE_DIR" -czf - . > "$tmp" ) || return 1
     fi
     mv "$tmp" "$1"
 }
@@ -573,19 +573,22 @@ Kernel:   $(uname -r)
     else
         # Handler populated $STAGE_DIR. A handler whose data is compressed
         # already sets AGENT_BUNDLE_PLAIN_TAR, and the bundle is a plain tar.
+        # The bundle is built in a folder other users can write to. noclobber
+        # makes the shell create the file itself, so it fails on a file or a
+        # link that is already at that path.
         local bundle_tmp
         if [[ -n "${AGENT_BUNDLE_PLAIN_TAR:-}" ]]; then
             final_path="${output_path}.tar"
             log "Writing bundle (not compressed again)..."
             bundle_tmp="${final_path}.tmp"
             BUNDLE_TMP="$bundle_tmp"
-            tar -C "$STAGE_DIR" -cf "$bundle_tmp" .
+            ( set -o noclobber; tar -C "$STAGE_DIR" -cf - . > "$bundle_tmp" )
         else
             final_path="${output_path}.tar.zst"
             log "Compressing bundle..."
             bundle_tmp="${final_path}.tmp"
             BUNDLE_TMP="$bundle_tmp"
-            tar -C "$STAGE_DIR" -cf - . | zstd -q -T0 -o "$bundle_tmp"
+            ( set -o noclobber; tar -C "$STAGE_DIR" -cf - . | zstd -q -T0 > "$bundle_tmp" )
         fi
         mv "$bundle_tmp" "$final_path"
         log "Bundle written: $final_path"

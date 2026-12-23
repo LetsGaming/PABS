@@ -240,7 +240,7 @@ make_agent() {
             [[ "$1" != -o ]] || { out="$2"; shift; }
             shift
         done
-        cat > "$out"
+        if [[ -n "$out" ]]; then cat > "$out"; else cat; fi
     }
     export -f zstd
 }
