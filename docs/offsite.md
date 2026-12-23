@@ -10,6 +10,7 @@ The offsite sync runs after the backup is verified on USB. A failure leaves the 
 
 ```bash
 apt install rclone
+apt install restic    # for the restic engine
 ```
 
 ---
@@ -58,7 +59,92 @@ RCLONE_EXTRA_OPTS="--bwlimit 5M"    # optional: cap upload speed
 
 ---
 
-## Retention
+## Two engines
+
+`OFFSITE_ENGINE` selects how the backup goes offsite.
+
+| | `restic` | `archive` |
+| :-- | :-- | :-- |
+| What a run uploads | Only the data that changed since the last run | One full archive, every run |
+| On the remote | A restic repository in `<RCLONE_REMOTE>/restic` | `<DATE>.tar.zst` or `<DATE>.tar.zst.gpg` |
+| Encryption | Always, with `RCLONE_ENCRYPTION_PASSWORD` | Optional: passphrase or public key |
+| Removes older data | Only after the new upload is checked | Before the upload, when the remote is too small |
+| Reads the upload back | A share on every run, all of it on request | No |
+| Extra package | `restic` | `gnupg` for encryption |
+
+The setup wizard proposes `restic`. A config from before version 4.0 stays on `archive` until you change it. Public-key encryption (`RCLONE_ENCRYPTION_METHOD="gpg-key"`) works only with `archive`.
+
+On a reference host with a 3.7 GB Minecraft world, the archive engine uploaded 4.3 GB each week. A measurement with restic on the same two weeks showed about 0.6 GB.
+
+---
+
+## The restic engine
+
+```bash
+OFFSITE_ENGINE="restic"
+RCLONE_REMOTE="gdrive:proxmox-backup"
+RCLONE_ENCRYPTION_PASSWORD="a strong passphrase"
+RCLONE_KEEP_MAX=2                  # backups to keep offsite
+```
+
+### What a run does
+
+1. It prepares the tree to upload from the staged backup (see below).
+2. It works out how much the upload adds, and checks that the remote has that room.
+3. It uploads. restic splits files into blocks and sends only the blocks the repository does not hold.
+4. It checks the repository, and reads back `OFFSITE_CHECK_DATA_PERCENT` percent of the stored data.
+5. It records the snapshot in `BACKUP_ROOT/.offsite-last-complete`, if the backup is complete.
+6. Only now it removes snapshots beyond `RCLONE_KEEP_MAX`. The newest complete snapshot always stays.
+
+A failure in steps 1 to 4 sends an alert, and the earlier offsite copy stays as it was.
+
+### What is stored
+
+The tree is the backup as it is on the USB drive, with one change. A `.tar.zst` bundle of a VM agent changes almost completely from run to run, even when little changed inside it, so restic could not skip anything. PABS therefore unpacks each `.tar.zst` bundle into a folder named `<bundle>.tar.zst.unpacked`, and turns each `.tar.zst` archive inside it into a plain `.tar`. A bundle that is a plain `.tar` (Home Assistant, Minecraft with `MC_ARCHIVES_RSYNCABLE=true`) stays as it is.
+
+`OFFSITE-MANIFEST.sha256` lists every file of that tree, so a restore can be checked without the USB drive.
+
+The unpacking needs room in `LOCAL_STAGE_BASE` for the unpacked data. A bundle that does not fit there, or that cannot be unpacked, goes offsite as the packed file. The run logs a warning.
+
+### Minecraft worlds
+
+The Minecraft agent hands over archives that minecraft-server-setup made. By default PABS unpacks them on the host for the offsite copy. If minecraft-server-setup makes its archives with `zstd --rsyncable`, set `MC_ARCHIVES_RSYNCABLE=true` in the agent config on the guest. The archives then go offsite unchanged, and restic still uploads only the changed parts. See [VM agents](vm-agents.md).
+
+### A remote that is too small
+
+If the upload does not fit, PABS first removes snapshots that retention allows it to remove. If it still does not fit, it uploads nothing, sends an alert, and keeps the earlier offsite copy.
+
+`OFFSITE_RESET_WHEN_FULL="true"` changes that for a complete backup. PABS measures the size of the new backup, and when it fits on the emptied remote, it removes the repository, then uploads. **There is no offsite copy while that upload runs, or after it fails.** PABS sends an alert before it removes anything, and the failure alert says that the offsite copy is gone. See [configuration](configuration.md#offsite_reset_when_full).
+
+### Checking that the offsite copy restores
+
+```bash
+/opt/pabs/backup.sh --verify-offsite
+```
+
+This restores the newest complete snapshot into `LOCAL_STAGE_BASE`, compares every file with `OFFSITE-MANIFEST.sha256`, and removes the restored files. It downloads the whole backup. A failure sends an alert and exits with status 1. The wizard schedules it once a month. `pabs-status.sh` shows the date of the last successful check.
+
+### Restoring by hand
+
+```bash
+apt install rclone restic
+rclone config                      # the same remote name as on the original host
+restic -r "rclone:gdrive:proxmox-backup/restic" snapshots
+restic -r "rclone:gdrive:proxmox-backup/restic" restore latest --tag complete --target /mnt/restore
+cd /mnt/restore && sha256sum --quiet --check OFFSITE-MANIFEST.sha256
+```
+
+restic asks for the passphrase. `DISASTER-RECOVERY.md` in each backup holds these commands with your remote filled in.
+
+### Changing from the archive engine
+
+Set `OFFSITE_ENGINE="restic"` and a passphrase, or run `sudo bash /opt/pabs/setup.sh --step offsite`. The repository is created by the next backup. PABS removes the old `<DATE>.tar.zst[.gpg]` archives from the remote after the first complete snapshot is uploaded and checked, not before. The remote therefore needs room for both for one run. If it does not have that room, either free it by hand first (which leaves no offsite copy until the upload ends), or set `OFFSITE_RESET_WHEN_FULL="true"`.
+
+The passphrase must not change while a repository exists. To change it, use `restic key passwd` on the repository first, then update `config.sh`.
+
+---
+
+## Archive engine: retention
 
 Without limits the remote grows indefinitely. Configure limits to fit within free-tier storage or cap costs.
 
@@ -96,13 +182,13 @@ RCLONE_MAX_STORAGE_GB=4
 
 ---
 
-## Upload
+## Archive engine: upload
 
 PABS streams the backup (`tar`, `zstd`, then `gpg`) into one file under `LOCAL_STAGE_BASE` or `OFFSITE_TMP_DIR`, uploads it with `rclone copyto` and `RCLONE_EXTRA_OPTS`, and deletes it. The free space there must be at least the size of the backup. Otherwise the upload is skipped with an error.
 
 ---
 
-## Encryption
+## Archive engine: encryption
 
 Without a passphrase or a recipient key, the remote receives the archive in plaintext. Anyone with access to the remote, including the provider, can read it. This includes sensitive content: `.env` files, SSH keys, API tokens.
 
@@ -173,7 +259,7 @@ To avoid token expiry entirely: Backblaze B2, Wasabi, and SFTP-based remotes use
 
 ## What is and is not synced
 
-**Synced:** one archive of the final backup directory (`BACKUP_ROOT/<date>/`), uploaded as `<date>.tar.zst` or `<date>.tar.zst.gpg`. It holds all PABS-staged data: Proxmox configs, VM/CT definitions, system state, VM agent bundles, the restore script, the DR playbook, and the SHA256 manifest.
+**Synced (archive engine):** one archive of the final backup directory (`BACKUP_ROOT/<date>/`), uploaded as `<date>.tar.zst` or `<date>.tar.zst.gpg`. It holds all PABS-staged data: Proxmox configs, VM/CT definitions, system state, VM agent bundles, the restore script, the DR playbook, and the SHA256 manifest.
 
 **Not synced:**
 
@@ -188,4 +274,8 @@ To avoid token expiry entirely: Backblaze B2, Wasabi, and SFTP-based remotes use
 /opt/pabs/pabs-status.sh
 ```
 
-The offsite section reports: encryption status, retention policy, remote reachability, number of remote backups, total GB used, and warnings if below `RCLONE_KEEP_MIN` or over `RCLONE_MAX_STORAGE_GB`.
+The offsite section reports for the archive engine: encryption status, retention policy, remote reachability, number of remote backups, total GB used, and warnings if below `RCLONE_KEEP_MIN` or over `RCLONE_MAX_STORAGE_GB`.
+
+For the restic engine it reports: the number of snapshots, the size of the repository, the free space on the remote, the last verified complete upload, and the last full restore check.
+
+`pabs-status.sh --alert-if-stale`, which the wizard schedules daily, sends an alert when the newest complete offsite copy is older than `BACKUP_MAX_AGE_DAYS`.

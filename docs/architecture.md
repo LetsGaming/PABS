@@ -67,7 +67,7 @@ backup.sh
 ├── generate_restore_script, generate_readme, generate_dr_playbook
 ├── extend_manifest_on_usb
 ├── verify_manifest_on_usb     on failure: rename to <date>.bad, no upload, no rotation, exit 1
-├── offsite_sync               if configured
+├── offsite_sync               if configured; archive or restic engine
 ├── rotate_old_backups
 │
 ├── release_lock
@@ -215,6 +215,18 @@ Generic catch-all: any variable whose name contains `Password`, `Passphrase`, `S
 Redaction uses `sed` and writes a redacted copy into the staging directory.
 
 ---
+
+## Offsite engines
+
+`offsite_sync` (lib/offsite.sh) runs the engine that `OFFSITE_ENGINE` names.
+
+The **restic** engine (lib/offsite_restic.sh) uploads the staged tree, which therefore stays in `LOCAL_STAGE_BASE` until the offsite step is over. `offsite_build_tree` unpacks each `.tar.zst` agent bundle, copies in the files that were generated on the USB, and writes `OFFSITE-MANIFEST.sha256`. A bundle comes from a guest and is not trusted: it is unpacked in a scratch folder, its size and its number of files are measured against the free staging space first, and an inner archive is moved in only where nothing sits at its place. A bundle that fails any of this goes offsite as the packed file.
+
+The order is: check the room, upload, `restic check`, record the snapshot, then `restic forget --prune`. Nothing is removed before the new snapshot passed the check, with one exception that the user has to switch on, `OFFSITE_RESET_WHEN_FULL`.
+
+`backup.sh --verify-offsite` restores the newest complete snapshot into `LOCAL_STAGE_BASE` and checks it against `OFFSITE-MANIFEST.sha256`.
+
+The **archive** engine is described next.
 
 ## Offsite encryption
 

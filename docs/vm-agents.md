@@ -319,6 +319,7 @@ Designed to work with [minecraft-server-setup](https://github.com/LetsGaming/min
 | `MC_KEEP_WEEKLY` | `4` | How many weekly archives to include per instance |
 | `MC_KEEP_DAILY` | `0` | How many daily archives to include (0 = skip dailies entirely) |
 | `MC_MIN_AGE_MINUTES` | `5` | Only include archives older than this — guards against in-progress compression |
+| `MC_ARCHIVES_RSYNCABLE` | `false` | Set to `true` when minecraft-server-setup makes its archives with `zstd --rsyncable`. The bundle is then a plain `.tar` that holds the archives unchanged, and the restic offsite engine uploads only the changed parts of a world. With `false` the bundle is a `.tar.zst`, and the host unpacks it for the offsite copy |
 | `EXTRA_PATHS` | `""` | Space-separated extra paths to always include (universal — works across all agent types) |
 
 **Examples:**

@@ -177,6 +177,8 @@ sha256sum --check MANIFEST.sha256
 
 Use this when the USB stick is lost, damaged, or unavailable.
 
+The steps below are for the archive engine. With `OFFSITE_ENGINE="restic"` the offsite copy is a restic repository: follow [Restoring by hand](offsite.md#restoring-by-hand), then continue with Phase 2 to 4 of Scenario 2. In that copy, a bundle that was a `.tar.zst` file is a folder named `<bundle>.tar.zst.unpacked` that holds the files of the bundle directly.
+
 ### Prerequisites
 
 If the archive is encrypted (`.tar.zst.gpg`), you need either the `RCLONE_ENCRYPTION_PASSWORD` passphrase (symmetric) or the GPG private key matching `RCLONE_ENCRYPTION_RECIPIENT` (public key). Retrieve it from your password manager before proceeding. Without it the offsite data cannot be decrypted.
