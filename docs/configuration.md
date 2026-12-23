@@ -370,6 +370,28 @@ For a remote that cannot hold two archives. Without it, every upload after the f
 
 **Risk:** there is no offsite copy while the upload runs, or after a failed upload. PABS sends an alert before it removes the archive. The USB backups are not affected.
 
+### `OFFSITE_ENGINE`
+
+**Type:** `archive` or `restic` | **Default:** `archive`
+
+How the backup goes offsite. `archive` uploads one full archive per run. `restic` keeps a restic repository in `<RCLONE_REMOTE>/restic` and uploads only the data that changed. `restic` needs the `restic` package and `RCLONE_ENCRYPTION_PASSWORD`, and it does not work with `RCLONE_ENCRYPTION_METHOD="gpg-key"`. See [offsite sync](offsite.md#two-engines).
+
+With `restic`, `RCLONE_KEEP_MAX` is the number of backups to keep offsite. `RCLONE_KEEP_MIN`, `RCLONE_MAX_STORAGE_GB`, `RCLONE_REPLACE_WHEN_FULL` and `OFFSITE_TMP_DIR` apply to `archive` only.
+
+### `OFFSITE_RESET_WHEN_FULL`
+
+**Type:** `true` or `false` | **Default:** `false`
+
+restic engine only, for a remote that is too small for the stored data plus what changed. With `false`, an upload that does not fit is not made: PABS sends an alert and the earlier offsite copy stays. With `true`, PABS removes the repository before the upload when all of these are true: the new backup is complete, removing older snapshots did not make enough room, and the measured size of the new backup fits on the emptied remote.
+
+**Risk:** there is no offsite copy while the upload runs, or after a failed upload. PABS sends an alert before it removes the repository. The USB backups are not affected.
+
+### `OFFSITE_CHECK_DATA_PERCENT`
+
+**Type:** integer from 0 to 100 | **Default:** `2`
+
+restic engine only. After each upload, PABS downloads this share of the data in the repository and compares it with its checksums. `0` checks the structure of the repository only. `backup.sh --verify-offsite` checks all of it.
+
 ### `RCLONE_ENCRYPTION_PASSWORD`
 
 **Type:** string | **Default:** `""` (disabled)

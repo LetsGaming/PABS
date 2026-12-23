@@ -1,3 +1,41 @@
+# MIGRATION: v3.7 to v4.0
+
+Your `config.sh` and agent configs load unchanged, and nothing changes offsite until you choose the new engine.
+
+## Update order: host first, then agents
+
+```bash
+bash /opt/pabs/setup.sh --update     # 1. update the host, then optionally push the agents
+bash /opt/pabs/update-agents.sh      # 2. push the agents (agent version 1.3)
+bash /opt/pabs/setup.sh --step cron  # 3. add the daily missed-run check
+```
+
+## New in 4.0
+
+- **restic offsite engine.** `OFFSITE_ENGINE="restic"` uploads only the data that changed, and removes older offsite data only after the new upload is checked. See [offsite sync](offsite.md#two-engines). The default stays `archive` for an existing config.
+- **Missed-run alert.** `pabs-status.sh --alert-if-stale` alerts when no complete backup newer than `BACKUP_MAX_AGE_DAYS` exists on the USB drive or offsite. Step 3 above schedules it daily.
+- **Offsite restore check.** `backup.sh --verify-offsite` restores the offsite copy to scratch space and compares every file with its checksum (restic engine).
+- **Run summary.** Each backup holds `RUN-SUMMARY.json` with the result and the seconds each phase took. The log shows the same table.
+- **Minecraft agent.** `MC_ARCHIVES_RSYNCABLE=true` writes a plain `.tar` bundle. See [VM agents](vm-agents.md).
+
+## Behavior changes
+
+- A corrupt backup that cannot be renamed to `<date>.bad` is marked `INCOMPLETE`, and PABS sends an alert.
+- A run removes the staged trees and scratch folders that a killed run left in `LOCAL_STAGE_BASE`.
+- The agent builds its bundle in a private folder next to the final path, not at a `.tmp` name in `/tmp`.
+
+## Changing to the restic engine
+
+1. `apt install restic`
+2. Make sure that the passphrase in `config.sh` is the one you have stored. If it is in double quotes and holds `$` or a backtick, the value in use differs from the text (PABS warns about this at every run). restic will depend on the value in use.
+3. Run `sudo bash /opt/pabs/setup.sh --step offsite` and choose restic, or set `OFFSITE_ENGINE="restic"` by hand.
+4. Run `sudo bash /opt/pabs/setup.sh --step cron` to add the monthly restore check.
+5. Run a backup. The first run uploads everything once.
+
+PABS removes the old `<DATE>.tar.zst[.gpg]` archives after the first complete snapshot is uploaded and checked. The remote needs room for both for that one run. On a remote without that room, read [Changing from the archive engine](offsite.md#changing-from-the-archive-engine) first.
+
+---
+
 # MIGRATION: v3.7.0 to v3.7.1
 
 New optional key `RCLONE_REPLACE_WHEN_FULL` (default `false`) for a remote that cannot hold two archives. See [configuration](configuration.md#rclone_replace_when_full). Nothing changes while it is `false`. The agents did not change.
