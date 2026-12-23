@@ -3543,3 +3543,94 @@ _restic_bundle_from() {
     [ "$(cat "$BATS_TEST_TMPDIR/stage/pabs-bundle-test.tar.zst.tmp")" = planted ]
     [ -z "$(find "$base" -maxdepth 1 -name 'pabs-agent-*')" ]
 }
+
+@test "pabs-status: with the restic engine it reports the snapshots and the last verified upload" {
+    _sandbox_restic
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    run_backup
+    [ "$status" -eq 0 ]
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"Engine: restic"* ]]
+    [[ "$output" == *"1 snapshot(s)"* ]]
+    [[ "$output" == *"Last verified complete upload: 20"* ]]
+    [[ "$output" != *"Retention policy: min="* ]]
+}
+
+@test "pabs-status: with the restic engine it reports a config that cannot upload" {
+    _sandbox_restic
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+    sandbox_config 'RCLONE_ENCRYPTION_PASSWORD=""'
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"needs RCLONE_ENCRYPTION_PASSWORD"* ]]
+}
+
+@test "pabs-status: with the restic engine it warns when no verified upload is recorded" {
+    _sandbox_restic
+    cp "$PABS_DIR/pabs-status.sh" "$SB/app/"
+
+    run bash "$SB/app/pabs-status.sh"
+
+    [[ "$output" == *"No verified complete upload is recorded"* ]]
+}
+
+@test "offsite restic: hard links count once per name in the unpack limit" {
+    _restic_run
+    local links="$BATS_TEST_TMPDIR/links" i
+    mkdir -p "$links"
+    head -c 300000 /dev/urandom > "$links/data"
+    for i in 1 2 3 4 5 6 7 8 9 10; do ln "$links/data" "$links/link$i"; done
+    _restic_bundle_from "$links"
+    _offsite_unpack_budget() { echo 1000000; }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+
+    _restic_cli restore latest --target "$BATS_TEST_TMPDIR/restored" >/dev/null
+    [ -f "$BATS_TEST_TMPDIR/restored/vm-agents/web/pabs-bundle-web-$DATE.tar.zst" ]
+}
+
+@test "offsite restic: a bundle with more entries than the budget covers is not unpacked at all" {
+    _restic_run
+    local many="$BATS_TEST_TMPDIR/many" i
+    mkdir -p "$many"
+    for i in $(seq 1 1000); do : > "$many/f$i"; done
+    _restic_bundle_from "$many"
+    _offsite_unpack_budget() { echo 1000000; }
+    tar() {
+        [[ " $* " != *" -xf "* ]] || echo extracted >> "$BATS_TEST_TMPDIR/tar-extracts"
+        command tar "$@"
+    }
+
+    offsite_sync > "$BATS_TEST_TMPDIR/out"
+    unset -f tar
+
+    [ ! -e "$BATS_TEST_TMPDIR/tar-extracts" ]
+    grep -q "WARN: .*stays packed" "$BATS_TEST_TMPDIR/out"
+}
+
+@test "_offsite_tree_fits: a size that is no number or too long for the shell does not fit" {
+    _restic_run
+    mkdir -p "$BATS_TEST_TMPDIR/t"
+    _OFFSITE_UNPACK_LEFT=1000000
+
+    du() { printf '99999999999999999999\t%s\n' "${*: -1}"; }
+    run _offsite_tree_fits "$BATS_TEST_TMPDIR/t"
+    [ "$status" -ne 0 ]
+
+    du() { return 1; }
+    run _offsite_tree_fits "$BATS_TEST_TMPDIR/t"
+    [ "$status" -ne 0 ]
+}
+
+@test "agent: a folder planted at the bundle path makes the run fail and gets no file" {
+    [ "$(id -u)" -eq 0 ] || skip "the agent runs as root"
+    mkdir -p "$BATS_TEST_TMPDIR/stage/pabs-bundle-test.tar.zst"
+
+    _mc_agent_bundle
+
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$BATS_TEST_TMPDIR/stage/pabs-bundle-test.tar.zst")" ]
+}
