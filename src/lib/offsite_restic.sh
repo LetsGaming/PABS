@@ -16,7 +16,7 @@
 # =============================================================================
 
 # Room that has to stay free on the remote after the upload.
-OFFSITE_RESTIC_MARGIN_BYTES=$(( 64 * 1048576 ))
+OFFSITE_RESTIC_MARGIN_BYTES="${OFFSITE_RESTIC_MARGIN_BYTES:-$(( 64 * 1048576 ))}"
 
 offsite_engine() { echo "${OFFSITE_ENGINE:-archive}"; }
 
@@ -78,9 +78,12 @@ _json_number() {
 }
 
 # Short ids of the PABS snapshots that carry all of TAGS, oldest first.
+# Fails when restic cannot list them, so that a caller never takes an
+# unreadable list for an empty one.
 _offsite_restic_ids() {
-    _restic snapshots --tag "$1" --json 2>>"$LOG" \
-        | grep -o '"short_id":"[0-9a-f]*"' | cut -d'"' -f4
+    local json
+    json=$(_restic snapshots --tag "$1" --json 2>>"$LOG") || return 1
+    { grep -o '"short_id":"[0-9a-f]*"' <<< "$json" || true; } | cut -d'"' -f4
 }
 
 # -----------------------------------------------------------------------------
@@ -96,17 +99,16 @@ _offsite_restic_ids() {
 # verified without the USB drive.
 # -----------------------------------------------------------------------------
 offsite_build_tree() {
-    local tree="$1" bundle dir inner doc
+    local tree="$1" bundle doc
+    local scratch="$LOCAL_STAGE_BASE/.offsite-unpack-$DATE"
 
+    rm -rf "$scratch"
+    mkdir -p "$scratch" || return 1
+    _OFFSITE_UNPACK_LEFT=$(_offsite_unpack_budget)
     while IFS= read -r -d '' bundle; do
-        dir="$bundle.unpacked"
-        mkdir "$dir" || return 1
-        tar -I zstd -xf "$bundle" -C "$dir" 2>>"$LOG" || return 1
-        rm -f "$bundle"
-        while IFS= read -r -d '' inner; do
-            zstd -dq --rm "$inner" 2>>"$LOG" || return 1
-        done < <(find "$dir" -type f -name '*.tar.zst' -print0)
+        _offsite_unpack_bundle "$bundle" "$scratch"
     done < <(find "$tree/vm-agents" -mindepth 2 -maxdepth 2 -type f -name '*.tar.zst' -print0 2>/dev/null)
+    rm -rf "$scratch"
 
     # These are written to the USB after the staged tree was copied there.
     for doc in proxmox-restore.sh README.txt DISASTER-RECOVERY.md MANIFEST.sha256; do
@@ -119,6 +121,72 @@ offsite_build_tree() {
             | sort -z \
             | xargs -0 -r sha256sum > OFFSITE-MANIFEST.sha256
     )
+}
+
+# Bytes the unpacked bundles of one run may take in the staging area.
+_offsite_unpack_budget() {
+    local free_kb
+    free_kb=$(df -Pk "$LOCAL_STAGE_BASE" 2>/dev/null | awk 'NR==2{print $4}') || free_kb=""
+    [[ "$free_kb" =~ ^[0-9]+$ ]] || free_kb=0
+    local left_kb=$(( free_kb - ${VM_AGENT_STAGE_MIN_FREE_KB:-524288} ))
+    (( left_kb > 0 )) || left_kb=0
+    echo $(( left_kb * 1024 ))
+}
+
+# Bytes FILE holds once decompressed. Prints nothing when that is more than
+# the budget that is left, or when FILE is not valid zstd data. Reads at most
+# one byte past the budget.
+_offsite_unpacked_size() {
+    local size
+    size=$(
+        set -o pipefail
+        zstd -dqc -- "$1" 2>>"$LOG" | head -c "$(( _OFFSITE_UNPACK_LEFT + 1 ))" | wc -c
+    ) || return 0
+    (( size <= _OFFSITE_UNPACK_LEFT )) || return 0
+    echo "$size"
+}
+
+# _offsite_unpack_bundle BUNDLE SCRATCH
+# Replaces BUNDLE by BUNDLE.unpacked. The guest made the bundle, so nothing in
+# it is trusted: the work happens in SCRATCH, no more than the budget is
+# written, and a bundle that fails stays as the packed file it was. An inner
+# archive is written to SCRATCH first and moved in only when nothing sits at
+# its place, so a link planted there is never followed.
+_offsite_unpack_bundle() {
+    local bundle="$1" scratch="$2"
+    local work="$scratch/bundle" tmp="$scratch/inner" inner dest size
+
+    rm -rf "$work" "$tmp"
+    mkdir "$work" || return 0
+    # tar reports no error for a stream that was cut off, so the size is
+    # measured first and the stream is then unpacked whole.
+    size=$(_offsite_unpacked_size "$bundle")
+    if [[ -z "$size" ]] || ! zstd -dqc -- "$bundle" 2>>"$LOG" | tar -xf - -C "$work" 2>>"$LOG"; then
+        rm -rf "$work"
+        log_warn "Offsite: ${bundle##*/} cannot be unpacked within the staging space, it stays packed"
+        return 0
+    fi
+    _OFFSITE_UNPACK_LEFT=$(( _OFFSITE_UNPACK_LEFT - size ))
+
+    while IFS= read -r -d '' inner; do
+        dest="${inner%.zst}"
+        [[ ! -e "$dest" && ! -L "$dest" ]] || continue
+        size=$(_offsite_unpacked_size "$inner")
+        [[ -n "$size" ]] || continue
+        if zstd -dqc -- "$inner" > "$tmp" 2>>"$LOG" && mv -T "$tmp" "$dest"; then
+            rm -f -- "$inner"
+            _OFFSITE_UNPACK_LEFT=$(( _OFFSITE_UNPACK_LEFT - size ))
+        else
+            rm -f "$tmp"
+        fi
+    done < <(find "$work" -type f -name '*.tar.zst' -print0)
+
+    if mv -T "$work" "$bundle.unpacked"; then
+        rm -f -- "$bundle"
+    else
+        rm -rf "$work"
+        log_warn "Offsite: ${bundle##*/} stays packed"
+    fi
 }
 
 # _offsite_restic_fits NEED_BYTES: true when the remote has room for them, or
@@ -142,10 +210,13 @@ _offsite_restic_forget() {
     local keep="${RCLONE_KEEP_MAX:-4}"
     [[ $keep -gt 0 ]] || return 0
 
-    local -a all=() drop=()
-    mapfile -t all < <(_offsite_restic_ids pabs)
-    local newest_complete i
-    newest_complete=$(_offsite_restic_ids pabs,complete | tail -1)
+    local -a all=() complete=() drop=()
+    local listed newest_complete="" i
+    listed=$(_offsite_restic_ids pabs) || return 1
+    [[ -z "$listed" ]] || mapfile -t all <<< "$listed"
+    listed=$(_offsite_restic_ids pabs,complete) || return 1
+    [[ -z "$listed" ]] || mapfile -t complete <<< "$listed"
+    [[ ${#complete[@]} -eq 0 ]] || newest_complete="${complete[-1]}"
 
     for (( i = 0; i < ${#all[@]} - keep; i++ )); do
         [[ "${all[$i]}" == "$newest_complete" ]] || drop+=("${all[$i]}")
@@ -180,17 +251,20 @@ _offsite_restic_make_room() {
     [[ "${OFFSITE_RESET_WHEN_FULL:-false}" == "true" ]] || return 1
     backup_is_complete "$FINAL_DIR" || return 1
 
-    # What the upload adds is the least the new repository will hold. If even
-    # that is more than the remote has in total, a reset gains nothing.
-    local free repo archives
+    # The reset removes the only offsite copy, so it happens only when the new
+    # backup is known to fit on the emptied remote.
+    local full free repo archives
+    full=$(_offsite_restic_full_size "$tree")
+    [[ -n "$full" ]] || return 1
     free=$(_offsite_free_bytes)
     repo=$(_offsite_restic_repo_bytes)
     archives=$(_offsite_usage_bytes "${RCLONE_REMOTE%/}")
-    (( need <= ${free:-0} + ${repo:-0} + ${archives:-0} )) || return 1
+    (( full + OFFSITE_RESTIC_MARGIN_BYTES <= ${free:-0} + ${repo:-0} + ${archives:-0} )) || return 1
 
     local alert="Offsite: no room for the upload of $DATE. Removing the offsite repository first. There is no offsite copy until that upload succeeds."
     log_warn "$alert"
     dispatch_alert "$alert"
+    _OFFSITE_RESTIC_RESET_DONE=true
     rclone purge "$(_offsite_restic_root)" 2>>"$LOG" || return 1
     _offsite_restic_remove_archives
     rm -f "$BACKUP_ROOT/.offsite-last-complete"
@@ -201,9 +275,30 @@ _offsite_restic_make_room() {
     [[ -n "$need" ]] && _offsite_restic_fits "$need"
 }
 
+# Bytes TREE takes in an empty repository, or nothing on failure. Measured with
+# a dry run against an empty repository in the staging area.
+_offsite_restic_full_size() {
+    local probe="$LOCAL_STAGE_BASE/.restic-probe-$DATE" size=""
+    rm -rf "$probe"
+    if RESTIC_PASSWORD="$RCLONE_ENCRYPTION_PASSWORD" restic -r "$probe" init -q >/dev/null 2>>"$LOG"; then
+        size=$(
+            cd "$1" && RESTIC_PASSWORD="$RCLONE_ENCRYPTION_PASSWORD" \
+                restic -r "$probe" --no-cache backup . --dry-run --json 2>>"$LOG" | tail -1 \
+                | _json_number data_added_packed
+        )
+    fi
+    rm -rf "$probe"
+    [[ -z "$size" ]] || echo "$size"
+}
+
+_OFFSITE_RESTIC_RESET_DONE=false
+
 _offsite_restic_fail() {
+    local state="The USB backup is intact."
+    [[ "$_OFFSITE_RESTIC_RESET_DONE" != "true" ]] \
+        || state="The offsite copy was removed before this upload, so there is NO offsite copy now. The USB backup is intact."
     log_err "Offsite: $1"
-    dispatch_alert "Offsite upload $DATE FAILED: $1. The USB backup is intact. Review: $LOG"
+    dispatch_alert "Offsite upload $DATE FAILED: $1. $state Review: $LOG"
 }
 
 # -----------------------------------------------------------------------------
